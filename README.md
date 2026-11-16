@@ -1,0 +1,130 @@
+# DiscRenamer
+
+A Windows app that renames DVD/Blu-ray rips and their covers to
+
+    YYYYMMDD CODE - english name japanese name XXXXp.ext
+
+It also downloads the largest cover it can find, stitching the back and front side by side into one landscape image when both are available.
+
+## Run
+
+Double-click `app\DiscRenamer.exe`. You need the .NET 8 Desktop Runtime, which is already on this PC. Keep `names.csv` in the same folder as the exe.
+
+1. **Folder...**, then **Scan**. Network paths such as `\\s71\myfolders\...` work.
+2. Check the table:
+   - **Ticked rows** are ready to go.
+   - **Yellow rows** need you to fill in a date (YYYYMMDD), a name or a resolution, and then tick **Apply**. English names you type are remembered in `names.csv`.
+   - **Grey rows** are left alone: they have no release code, or they're already renamed and already have a cover.
+   - **Suffix**: `sample`, `special` or `enhanced` is added when the file name or a small file size suggests it. Clear the cell if that's wrong. If two files would get the same name, the row stays unticked until you give one of them a suffix.
+   - **Show best cover for selected row** previews the cover the app would save.
+3. Options:
+   - **Download missing covers**
+   - **Replace smaller existing covers**: the old cover is kept in `_replaced-covers\`.
+   - **Folders:**
+     - **Keep folders as they are** (default): each file is renamed where it is.
+     - **Merge everything into the top folder and delete empty folders**: every file, including ones that weren't renamed, is moved into the folder you scanned, and the emptied subfolders are removed. Undo puts them back.
+4. **Apply ticked rows** asks you to confirm first.
+
+Files that are already renamed but have no cover get a cover search too.
+
+## Where it looks, in order
+
+| # | Source | What it provides |
+|---|---|---|
+| 1 | neowing.co.jp | Date, Japanese cast, English cast, genre tags, large front + back images |
+| 2 | cdjapan.co.jp | Date, English cast names, front + back images |
+| 3 | DMM / FANZA affiliate API (optional, **Settings...**) | Date, cast and genre for titles the shops don't sell, such as adult labels |
+| 4 | file.i-one.tv | Line Communications' own front covers (LC* codes) |
+| 5 | pics.dmm.com / pics.dmm.co.jp | Ready-made full jacket (back + spine + front) for almost every idol/adult disc |
+| 6 | ja.wikipedia.org | Release date from the performer's filmography, when only the title is known |
+| 7 | Web search (last resort): Yahoo! JAPAN → your SearXNG → Bing. Each can be switched on or off, and the SearXNG address changed, in **Settings...** | Date and cast, or a missing half of a name, when everything above failed |
+| 8 | the old file name | Japanese/English names already written in it (the row says so) |
+| 9 | names.csv | Your own Japanese ↔ English name list (also fills a missing Japanese name from a known English one) |
+
+New releases:
+- **How it finds them:** nothing is cached between runs, so every scan asks the sites fresh. Neowing lists titles before release day, so even pre-order titles get a date, names and a full-size stitched cover.
+- **Listings without a cast list:** the English name is read from the page keywords and the Japanese name from the page title.
+- **Too new for any shop:** the web search fills in what it can, and the row stays unticked for you to check.
+
+How the web search works:
+- **What it reads:** only the search engine's own results page. It never opens the result links, which for adult titles are mostly piracy sites.
+- **What it keeps:** only labelled values (`発売日`, `Release Date`, `女優`, `出演`, `Cast`, …) close to a mention of the code. A posting date next to a result isn't used.
+- **Your check:** rows that got anything from search stay **unticked**, with a note such as `web search (date from 1 snippet(s))`. Confirm the values and tick the row yourself. If two values tie, nothing is filled in.
+- **Speed:** it waits 2 seconds between searches so the engines don't block it.
+
+Notes:
+- The DMM API (source 3) needs your own free API ID and affiliate ID from affiliate.dmm.com. Without them it's skipped. It hasn't been tested, because no key was available.
+- English names are checked in this order: `names.csv`, then Neowing, then CDJapan, then the old file name.
+- **Cover choice:**
+  1. The stitched back+front image, if it's at least as wide as DMM's full jacket.
+  2. Otherwise DMM's full jacket.
+  3. Otherwise the largest single front image.
+- **Resolution:** read with ffprobe (from PATH, WinGet or next to the exe), otherwise from Windows' own video metadata.
+
+## How it decides (built-in rules, no AI service)
+
+- **Evidence scoring for web search:** every clue near the release code adds points to a candidate.
+  - Japanese shop labels such as `発売日` or `出演者`: 3 points.
+  - A date followed by `発売`: 2 points.
+  - An English name and a Japanese name side by side (`OME-247 Ayuka Terada 寺田安裕香`): 2 points, which also links the two halves of the name.
+  - English labels such as `Release Date`: 1 point. Video sites often use this label for their upload date.
+  - The highest score wins unless a rival ties it. The Note column says whether the evidence was **strong** or **weak**.
+- **Filters:** label, shop and genre words (アイドルワン, グラビア, "hd", "mp4" …) are never taken as names.
+- **Learning within a scan:** if one title pairs 寺田安裕香 with "ayuka terada", other titles that only found one half get the other filled in.
+- **Learning across scans:** names you apply are saved in `names.csv` and used next time.
+- **Folder hints:** a folder named after a performer fills in a name when nothing else is found. If the web data names someone else, the row is flagged instead. For example, GUILD-013 in the "Ayuka Terada" folder is actually 山口沙紀.
+- **Select all:** the checkbox in the Apply column header ticks or unticks every row that has a release code.
+
+## Optional: local AI model
+
+In **Settings...** → **Local AI model**, choose when it's used with **Use it**:
+- **When a search engine is rate-limiting** (default): used only while an engine answers "too many requests" or shows a robot check.
+- **For every unsure result**
+- **Off**
+
+Then set up the connection:
+- **API style:** **Ollama**, or **OpenAI-compatible** for LM Studio, llama.cpp, vLLM and the like.
+- **Server address:** for example `http://localhost:11434` for Ollama, or `http://localhost:1234/v1` for LM Studio.
+- **Model:** for example `qwen2.5:7b`. Qwen models read Japanese well.
+
+**Test connection** lists the models on your server and checks that the one you named is there.
+
+How it's used:
+- **Only as a last step,** for a date or name the search scorer couldn't settle (weak or missing evidence). Titles the shops know never reach it.
+- **Rate limits:** an engine that rate-limits the app is skipped for 15 minutes, and the Note column says so. With the default mode, that's what switches the AI on, using the snippets from the engines that still answer. If every engine is limited there are no snippets, and the note says to try again later.
+- **AI server down:** if the server can't be reached, the app notes it once and skips the AI for the rest of that scan.
+- **It reads only the search snippets** the app already collected. It's told not to use outside knowledge.
+- **Every answer is checked against those snippets.** The date must appear in them, and so must the Japanese name and every word of the English name. Anything else is ignored, and the Note column says so. This stops the model from inventing names.
+- **Rows it helped with stay unticked** for you to confirm, and their Sources column shows `local AI`.
+
+The snippets are sent to whatever server address you enter. With a local address they never leave your PC.
+
+## DVD, Blu-ray and ISO
+
+- **DVD / Blu-ray folders:** a folder holding a `VIDEO_TS` or `BDMV` structure is one title, shown as `disc` in the table.
+  - **The folder** is renamed (`YYYYMMDD CODE - names 480p`). Nothing inside `VIDEO_TS`/`BDMV` is renamed, moved or deleted, including empty `AUDIO_TS` folders.
+  - **The release code** comes from the folder name, or else its parent folder's.
+  - **The resolution** comes from the largest VOB (DVD) or M2TS (Blu-ray).
+  - **Covers** go inside the disc folder, named like the folder.
+  - **Merge mode** moves disc folders into the top folder whole.
+- **ISO images** are handled like any video file and renamed with their cover next to them.
+  - **DVD ISOs:** the resolution is read straight from the image (NTSC → 480p, PAL → 576p), without mounting it.
+  - **Blu-ray ISOs:** these can't be read that way, so their row asks you for the resolution.
+
+## Logs and undo
+
+- Every Apply writes `_renamer-log-<date-time>.csv` in the folder you scanned.
+- **Undo from log...** puts files back, deletes covers it added and restores replaced covers. It also accepts the earlier `_rename-log`, `_move-log` and `_cover-log` files.
+- `_catalog.csv` collects code, date, names, resolution, genre and sources for everything renamed.
+
+## Command line (no window)
+
+    DiscRenamer.exe --preview "<folder>" "<report.csv>"     scan only, writes what would happen
+    DiscRenamer.exe --apply   "<folder>" "<report.txt>" [--flatten] [--upgrade] [--no-covers]
+    DiscRenamer.exe --undo    "<log.csv>" "<report.txt>"
+    DiscRenamer.exe --cover   CODE "<out.jpg>"              save the best cover for one code
+
+## Rebuild
+
+    cd src
+    dotnet publish -c Release        (outputs to E:\apps\claude\DiscRenamer\)

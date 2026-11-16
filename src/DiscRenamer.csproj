@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>DiscRenamer</AssemblyName>
+    <RootNamespace>DiscRenamer</RootNamespace>
+    <Version>2.0.0</Version>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <!-- builds always go to the shared apps folder -->
+    <PublishDir>E:\apps\claude\DiscRenamer\</PublishDir>
+    <DebugType>none</DebugType>
+    <!-- the source lives inside the publish folder, which the SDK would otherwise skip: list the files explicitly -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- icon for the exe in Explorer/shortcuts; the windows load the same file from the embedded resource -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+
+</Project>
