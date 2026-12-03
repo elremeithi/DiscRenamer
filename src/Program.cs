@@ -53,7 +53,10 @@ static class Program
         Shortcut.SetAppId();      // must happen before the first window, so the taskbar groups it with the pinned shortcut
         Shortcut.Ensure();
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm(args.Length > 0 ? args[0] : ""));
+        // a folder dropped on the exe arrives as the first argument; a dropped file means its folder
+        var start = args.Length > 0 ? args[0].Trim('"') : "";
+        if (start != "" && File.Exists(start)) start = Path.GetDirectoryName(start);
+        Application.Run(new MainForm(start));
         return 0;
     }
 

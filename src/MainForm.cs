@@ -113,7 +113,7 @@ public class MainForm : Form
         bar.Size = new Size(S(160), S(16));
         bottom.Controls.Add(status, 0, 0); bottom.Controls.Add(bar, 1, 0);
         root.Controls.Add(bottom, 0, 2);
-        status.Text = "Pick a folder and press Scan. Nothing changes until you press Apply.";
+        status.Text = "Pick a folder and press Scan, or drag a folder onto this window. Nothing changes until you press Apply.";
 
         foreach (var c in Cols)
         {
@@ -167,6 +167,41 @@ public class MainForm : Form
         btnFindCover.Click += async (_, _) => await PreviewCoverAsync();
         grid.CurrentCellDirtyStateChanged += (_, _) => { if (grid.IsCurrentCellDirty) grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
         grid.CellValueChanged += OnCellChanged;
+
+        // drag and drop: a folder (or a file, meaning its folder) dropped anywhere on the window is scanned
+        foreach (var c in new Control[] { this, root, toolbar, row1, row2, row3, txtFolder, grid, split, split.Panel1, split.Panel2, preview, pic, picInfo, bottom, status })
+        {
+            c.AllowDrop = true;
+            c.DragEnter += OnDragEnter;
+            c.DragOver += OnDragEnter;
+            c.DragDrop += OnDragDrop;
+        }
+        // started with a folder (dropped on the exe or its icon): scan it straight away
+        Shown += async (_, _) => { if (Directory.Exists(txtFolder.Text.Trim())) await ScanAsync(); };
+    }
+
+    static string DroppedFolder(DragEventArgs e)
+    {
+        if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0) return null;
+        var p = paths[0];
+        if (Directory.Exists(p)) return p;
+        if (File.Exists(p)) return Path.GetDirectoryName(p);
+        return null;
+    }
+
+    void OnDragEnter(object sender, DragEventArgs e)
+    {
+        bool ok = !btnStop.Enabled && DroppedFolder(e) != null;   // not while a scan or apply is running
+        e.Effect = ok ? DragDropEffects.Copy : DragDropEffects.None;
+    }
+
+    async void OnDragDrop(object sender, DragEventArgs e)
+    {
+        var folder = DroppedFolder(e);
+        if (folder == null || btnStop.Enabled) return;
+        txtFolder.Text = folder;
+        Activate();
+        await ScanAsync();
     }
 
     // the select-all box ticks every row; Apply simply skips rows that have nothing to do
