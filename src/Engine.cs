@@ -396,6 +396,7 @@ public static class Engine
             }
             r.DirEn = enDir; r.DirJp = jpDir; r.DirName = dirName;
             if (info.FromSearch) r.Note += $"web search ({info.SearchNote}); ";
+            else if (Web.Offline) r.Note += "couldn't connect to the internet - a VPN, firewall or security app may be blocking DiscRenamer; ";
             else if (!info.Found && info.Snippets.Count == 0) r.Note += "not found online - check date/names; ";
             if (r.Res == "") r.Note += "resolution unknown; ";
             if (r.CodeGuessed) r.Note += "code guessed from name; ";

@@ -55,11 +55,29 @@ public static class Web
         {
             using var r = Client.GetAsync(url).GetAwaiter().GetResult();
             status = (int)r.StatusCode;
+            Interlocked.Increment(ref Reached);
             if (!r.IsSuccessStatusCode) return null;
             return r.Content.ReadAsStringAsync().GetAwaiter().GetResult();
         }
-        catch { return null; }
+        catch (Exception e) { NoteFailure(e); return null; }
     }
+
+    // connection health: if nothing at all can be reached, the user is told (firewall / security app / offline)
+    public static int Reached, Failed;
+    public static string LastFailure = "";
+    static void NoteFailure(Exception e)
+    {
+        if (e is not (HttpRequestException or TaskCanceledException)) return;
+        Interlocked.Increment(ref Failed);
+        var inner = e;
+        while (inner.InnerException != null) inner = inner.InnerException;
+        LastFailure = inner.Message;
+    }
+    public static bool Offline => Reached == 0 && Failed > 0;
+    public static string OfflineMessage =>
+        $"DiscRenamer couldn't connect to the internet ({LastFailure}). Something is blocking {Environment.ProcessPath}: " +
+        "a VPN app that only lets it use the VPN while the VPN is off (for example a split-tunnel \"Only VPN\" rule in Private Internet Access), " +
+        "a firewall, or a security app.";
 
     /// <summary>Downloads bytes; returns null for errors and for DMM/Neowing "no image" placeholders.</summary>
     public static byte[] GetBytes(string url)
@@ -67,13 +85,14 @@ public static class Web
         try
         {
             using var r = Client.GetAsync(url).GetAwaiter().GetResult();
+            Interlocked.Increment(ref Reached);
             if (!r.IsSuccessStatusCode) return null;
             var final = r.RequestMessage?.RequestUri?.AbsoluteUri ?? "";
             if (Regex.IsMatch(final, "now_printing|noimage|no_image", RegexOptions.IgnoreCase)) return null;
             var b = r.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
             return b.Length < 5000 ? null : b;
         }
-        catch { return null; }
+        catch (Exception e) { NoteFailure(e); return null; }
     }
 }
 

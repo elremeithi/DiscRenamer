@@ -234,6 +234,7 @@ public class MainForm : Form
             int ready = rows.Count(r => r.Apply);
             int need = rows.Count(r => !r.Apply && !r.NoCode && !r.AlreadyNamed);
             Say($"{ready} rows ticked and ready. {need} need your input (yellow): fill the blanks, then tick them. Grey rows are left alone.");
+            if (Web.Offline) { Say(Web.OfflineMessage); MessageBox.Show(this, Web.OfflineMessage, "No internet connection", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
         catch (OperationCanceledException) { Say("Scan stopped."); }
         catch (Exception e) { Say("Scan failed: " + e.Message); }
