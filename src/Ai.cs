@@ -11,8 +11,8 @@ namespace DiscRenamer;
 /// </summary>
 public static class Ai
 {
-    // "off", "ratelimited" (default: only when a search engine is rate-limiting us), or "unsure" (every unsure result)
-    public static string Mode = "ratelimited";
+    // "off", "ratelimited" (only when a search engine is rate-limiting us), or "unsure" (default: every unsure result)
+    public static string Mode = "unsure";
     public static string Style = "ollama";                       // "ollama" or "openai"
     public static string Url = "http://localhost:11434";
     public static string Model = "qwen2.5:7b";

@@ -14,8 +14,8 @@ public class MainForm : Form
     readonly Button btnSettings = Btn("Settings...");
     readonly CheckBox chkCovers = new() { Text = "Download missing covers", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
     readonly CheckBox chkUpgrade = new() { Text = "Replace smaller existing covers (old ones kept in _replaced-covers)", AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
-    readonly RadioButton radKeep = new() { Text = "Keep folders as they are", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
-    readonly RadioButton radMerge = new() { Text = "Merge everything into the top folder and delete empty folders", AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
+    readonly RadioButton radKeep = new() { Text = "Keep folders as they are", AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
+    readonly RadioButton radMerge = new() { Text = "Merge everything into the top folder and delete empty folders", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
     readonly DataGridView grid = new() { Dock = DockStyle.Fill, AllowUserToAddRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.CellSelect,
         ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize, AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None };
     readonly PictureBox pic = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(40, 40, 40) };
@@ -361,8 +361,8 @@ public class MainForm : Form
         var ap = Lbl("Local AI model (optional)", true); ap.Margin = new Padding(3, S(14), 3, 3); Full(ap);
         Full(Lbl("A model you run yourself (Ollama, LM Studio, llama.cpp …). It reads only the search snippets, and its answers are used only if they appear in those snippets.", c: Color.DimGray));
         var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(400) };
-        mode.Items.AddRange(new object[] { "Off", "When a search engine is rate-limiting (default)", "For every unsure result" });
-        mode.SelectedIndex = Ai.Mode == "off" ? 0 : Ai.Mode == "unsure" ? 2 : 1;
+        mode.Items.AddRange(new object[] { "Off", "When a search engine is rate-limiting", "For every unsure result (default)" });
+        mode.SelectedIndex = Ai.Mode == "off" ? 0 : Ai.Mode == "ratelimited" ? 1 : 2;
         g.Controls.Add(Lbl("Use it")); g.Controls.Add(mode);
         var style = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
         style.Items.AddRange(new object[] { "Ollama", "OpenAI-compatible (LM Studio, llama.cpp, vLLM …)" });
@@ -397,7 +397,7 @@ public class MainForm : Form
             {
                 Ai.StartSetup(model);
                 style.SelectedIndex = 0; tU.Text = "http://localhost:11434";
-                if (mode.SelectedIndex == 0) mode.SelectedIndex = 1;
+                if (mode.SelectedIndex == 0) mode.SelectedIndex = 2;
             }
             catch (Exception ex) { MessageBox.Show(f, "Could not start the setup: " + ex.Message + "\n\nYou can install Ollama yourself from ollama.com.", "Local AI"); }
         }

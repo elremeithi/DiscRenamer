@@ -13,6 +13,8 @@ public class Row
     public string NewName = "", Cover = "", Genre = "", Sources = "", Note = "";
     public bool CodeGuessed, AlreadyNamed, NoCode, NeedsCheck;
     public bool IsDisc;                 // a DVD/Blu-ray folder: the folder is renamed, its files are not
+    public bool Verified, Learned;      // names + date backed by 2+ sources / a name learned from another title
+    public string JpHint = "", EnHint = "";
     public string DirEn = "", DirJp = "", DirName = "";
     public int ExtraIndex;              // for extra pictures: the _N number after the video's name
     public string ExistingCover;        // path of a cover image already next to the video
@@ -260,6 +262,43 @@ public static class Engine
         return Regex.Replace(b, @"[\\/:*?""<>|]", "");
     }
 
+    /// <summary>
+    /// The 2-source check: each performer's Japanese and English name must be backed by at least two separate
+    /// sources (shops, websites in the search results, the file or folder name, your names list), and the date by a
+    /// shop or two websites. The Note column lists what backs each name.
+    /// </summary>
+    static void Verify(Row r, Dictionary<string, string> learned)
+    {
+        var info = r.Info;
+        if (info == null) return;
+        var names = LoadNames();
+        var pairs = new List<(string Jp, string En)>();
+        var jps = r.Japanese.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (jps.Length > 1)
+            foreach (var j in jps)
+            {
+                var c = info.Cast.FirstOrDefault(x => x.Jp == j);
+                pairs.Add((j, names.TryGetValue(j, out var n) ? n : c.En ?? ""));
+            }
+        else pairs.Add((r.Japanese, r.English));
+
+        bool ok = true;
+        var parts = new List<string>();
+        foreach (var (j, e) in pairs)
+        {
+            var (js, es) = Sources.NameSupport(info, j, e, r.JpHint, r.EnHint, names);
+            if (r.DirJp != "" && r.DirJp == j) js.Add("folder name");
+            if (r.DirEn != "" && Sources.SameEnglish(r.DirEn, e)) es.Add("folder name");
+            if (r.Learned && j != "" && learned.TryGetValue(j, out var le) && Sources.SameEnglish(le, e)) es.Add("another title in this scan");
+            if (j == "" || e == "" || js.Count < 2 || es.Count < 2) ok = false;
+            parts.Add($"{(j == "" ? "?" : j)} [{string.Join(", ", js)}] / {(e == "" ? "?" : e)} [{string.Join(", ", es)}]");
+        }
+        bool dateOk = Sources.DateVerified(info, r.Date);
+        r.Verified = ok && dateOk;
+        r.Note += (ok ? "names confirmed by 2+ sources: " : "names need a 2nd source - check: ") + string.Join("; ", parts) + "; ";
+        if (!dateOk) r.Note += r.Date == "" ? "no release date found; " : "date found on only one website - check; ";
+    }
+
     public static bool Ready(Row r) =>
         Regex.IsMatch(r.Date ?? "", @"^\d{8}$") && r.Code != "" && r.Japanese != "" && r.English != "" && r.Res != "";
 
@@ -323,8 +362,11 @@ public static class Engine
             r.Suffix = v.IsDisc ? KeywordSuffix(v.Name) : Suffix(v.File);
             if (v.IsDisc) r.Note += "disc folder: the folder is renamed, its files are kept as they are; ";
             var jpHint = JpFromName(v.Name);
-            var info = Sources.Lookup(r.Code, jpHint);
+            var enHint = EnFromName(v.Base, r.Code);
+            // the names in the file name count as one source; the lookup searches until a second source agrees
+            var info = Sources.Lookup(r.Code, jpHint, enHint);
             r.Info = info;
+            r.JpHint = jpHint; r.EnHint = enHint;
             r.Date = info.Date; r.Genre = info.Genre; r.Sources = string.Join(", ", info.Sources.Distinct());
             var cast = info.Cast.Where(x => x.Jp != "" || x.En != "").ToList();
             if (cast.Count > 0)
@@ -339,21 +381,22 @@ public static class Engine
             var jpDir = JpFromName(dirName);
             var enFile = EnFromName(baseName, r.Code);
             var enDir = EnFromName(dirName, r.Code);
-            if (r.Japanese == "" && jpHint != "") { r.Japanese = jpHint; r.Note += "Japanese name taken from file name; "; r.NeedsCheck = true; }
-            if (r.Japanese == "" && jpDir != "") { r.Japanese = jpDir; r.Note += "Japanese name taken from folder name; "; r.NeedsCheck = true; }
+            // names from the file/folder are only a starting point: the 2-source check below decides if they hold
+            if (r.Japanese == "" && jpHint != "") { r.Japanese = jpHint; r.Note += "Japanese name taken from file name; "; }
+            if (r.Japanese == "" && jpDir != "") { r.Japanese = jpDir; r.Note += "Japanese name taken from folder name; "; }
             if (r.English == "" && r.Japanese != "" && names.TryGetValue(r.Japanese, out var known)) r.English = known;
-            if (r.English == "" && enFile != "") { r.English = enFile; r.Note += "English name taken from file name; "; r.NeedsCheck = true; }
+            if (r.English == "" && enFile != "") { r.English = enFile; r.Note += "English name taken from file name; "; }
             // the folder's English name is only used when we have no Japanese name from the web (else it may belong to someone else)
             if (r.English == "" && enDir != "" && (r.Japanese == "" || r.Note.Contains("Japanese name taken from")))
-            { r.English = enDir; r.Note += "English name taken from folder name; "; r.NeedsCheck = true; }
+            { r.English = enDir; r.Note += "English name taken from folder name; "; }
             if (r.Japanese == "" && r.English != "")
             {
                 var jpKnown = names.FirstOrDefault(kv => kv.Value == r.English).Key;
                 if (!string.IsNullOrEmpty(jpKnown)) r.Japanese = jpKnown;
             }
             r.DirEn = enDir; r.DirJp = jpDir; r.DirName = dirName;
-            if (info.FromSearch) r.Note += $"web search ({info.SearchNote}) - check, then tick; ";
-            else if (!info.Found) r.Note += "not found online - check date/names; ";
+            if (info.FromSearch) r.Note += $"web search ({info.SearchNote}); ";
+            else if (!info.Found && info.Snippets.Count == 0) r.Note += "not found online - check date/names; ";
             if (r.Res == "") r.Note += "resolution unknown; ";
             if (r.CodeGuessed) r.Note += "code guessed from name; ";
             if (r.Suffix != "") r.Note += $"marked '{r.Suffix}' - clear it if wrong; ";
@@ -366,11 +409,11 @@ public static class Engine
             if (!learned.ContainsKey(x.Japanese)) learned[x.Japanese] = x.English;
         foreach (var x in rows.Where(x => x.Type == "video" && !x.AlreadyNamed && !x.NoCode))
         {
-            if (x.English == "" && x.Japanese != "" && learned.TryGetValue(x.Japanese, out var en)) { x.English = en; x.Note += "English name learned from another title in this scan; "; }
+            if (x.English == "" && x.Japanese != "" && learned.TryGetValue(x.Japanese, out var en)) { x.English = en; x.Note += "English name learned from another title in this scan; "; x.Learned = true; }
             if (x.Japanese == "" && x.English != "")
             {
                 var j = learned.FirstOrDefault(kv => kv.Value == x.English).Key;
-                if (!string.IsNullOrEmpty(j)) { x.Japanese = j; x.Note += "Japanese name learned from another title in this scan; "; }
+                if (!string.IsNullOrEmpty(j)) { x.Japanese = j; x.Note += "Japanese name learned from another title in this scan; "; x.Learned = true; }
             }
             // the folder is named after someone other than the online data says: worth a look
             var dirPerson = x.DirEn != "" ? x.DirEn : x.DirJp;
@@ -379,6 +422,7 @@ public static class Engine
                              || (x.DirEn != "" && x.Japanese != "" && learned.TryGetValue(x.Japanese, out var le) && le.Contains(x.DirEn));
             if (dirPerson != "" && (x.English != "" || x.Japanese != "") && !sameAsDir && !x.Note.Contains("folder name"))
             { x.Note += $"folder is named '{x.DirName}' but this title lists {x.English} {x.Japanese} - check; "; x.NeedsCheck = true; }
+            Verify(x, learned);
         }
 
         // cover images that belong to a video
@@ -451,8 +495,9 @@ public static class Engine
             }
             if (r.AlreadyNamed) r.Apply = r.Cover == "find online" || r.Cover == "upgrade if bigger";
             else if (r.Type == "extra") r.Apply = r.Video.AlreadyNamed || r.Video.Apply;
-            else if (!r.NoCode) r.Apply = Ready(r) && !(r.Info?.FromSearch ?? false) && !(r.Video?.Info?.FromSearch ?? false)
-                                          && !r.NeedsCheck && !(r.Video?.NeedsCheck ?? false);
+            else if (r.Type == "cover") r.Apply = r.Video.Apply;
+            // a title is ticked when it has everything and its names and date are backed by two separate sources
+            else if (!r.NoCode) r.Apply = Ready(r) && r.Verified && !r.NeedsCheck;
         }
         CheckClashes(rows);
         return rows;

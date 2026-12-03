@@ -18,11 +18,11 @@ Double-click `app\DiscRenamer.exe`. You need the .NET 8 Desktop Runtime, which i
    - **Suffix**: `sample`, `special` or `enhanced` is added when the file name or a small file size suggests it. Clear the cell if that's wrong. If two files would get the same name, the row stays unticked until you give one of them a suffix.
    - **Show best cover for selected row** previews the cover the app would save.
 3. Options:
-   - **Download missing covers**
+   - **Download missing covers** (on by default)
    - **Replace smaller existing covers**: the old cover is kept in `_replaced-covers\`.
    - **Folders:**
-     - **Keep folders as they are** (default): each file is renamed where it is.
-     - **Merge everything into the top folder and delete empty folders**: every file, including ones that weren't renamed, is moved into the folder you scanned, and the emptied subfolders are removed. Undo puts them back.
+     - **Merge everything into the top folder and delete empty folders** (default): every file, including ones that weren't renamed, is moved into the folder you scanned, and the emptied subfolders are removed. DVD/Blu-ray folders move up whole. Undo puts everything back.
+     - **Keep folders as they are**: each file is renamed where it is.
 4. **Apply ticked rows** asks you to confirm first.
 
 Files that are already renamed but have no cover get a cover search too.
@@ -63,6 +63,13 @@ Notes:
 
 ## How it decides (built-in rules, no AI service)
 
+- **2-source check:** a title is only ticked automatically when each performer's **Japanese and English name** are each backed by at least **two separate sources**, and the **date** by a shop or two websites.
+  - **What counts as a source:** Neowing, CDJapan, the DMM API, each separate website in the search results, the file name, the folder name, and your names list (for the English name).
+  - **One source only:** for a file with just a release code, the app keeps searching until a second source agrees. If none does, the row stays yellow and says so.
+  - **The Note column** lists what backs each name, for example `寺田安裕香 [suruga-ya.jp, xasiat.com] / ayuka terada [suruga-ya.jp, yesasia.com]`.
+  - **Japanese names** must be written in Japanese script. A performer credited only in Latin letters (such as "Himari") stays unticked for you to fill in.
+  - **New titles:** search results change from scan to scan, so a brand-new title can be confirmed in one scan and not the next.
+
 - **Evidence scoring for web search:** every clue near the release code adds points to a candidate.
   - Japanese shop labels such as `発売日` or `出演者`: 3 points.
   - A date followed by `発売`: 2 points.
@@ -73,13 +80,13 @@ Notes:
 - **Learning within a scan:** if one title pairs 寺田安裕香 with "ayuka terada", other titles that only found one half get the other filled in.
 - **Learning across scans:** names you apply are saved in `names.csv` and used next time.
 - **Folder hints:** a folder named after a performer fills in a name when nothing else is found. If the web data names someone else, the row is flagged instead. For example, GUILD-013 in the "Ayuka Terada" folder is actually 山口沙紀.
-- **Select all:** the checkbox in the Apply column header ticks or unticks every row that has a release code.
+- **Select all:** the checkbox in the Apply column header ticks or unticks every row.
 
 ## Optional: local AI model
 
 In **Settings...** → **Local AI model**, choose when it's used with **Use it**:
-- **When a search engine is rate-limiting** (default): used only while an engine answers "too many requests" or shows a robot check.
-- **For every unsure result**
+- **For every unsure result** (default): asked whenever the search evidence for a date or name is weak or missing.
+- **When a search engine is rate-limiting**: used only while an engine answers "too many requests" or shows a robot check.
 - **Off**
 
 Then set up the connection:
