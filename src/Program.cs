@@ -53,7 +53,10 @@ static class Program
         Shortcut.SetAppId();      // must happen before the first window, so the taskbar groups it with the pinned shortcut
         Shortcut.Ensure();
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm(args.Length > 0 ? args[0] : ""));
+        // a folder dropped on the exe arrives as the first argument; a dropped file means its folder
+        var start = args.Length > 0 ? args[0].Trim('"') : "";
+        if (start != "" && File.Exists(start)) start = Path.GetDirectoryName(start);
+        Application.Run(new MainForm(start));
         return 0;
     }
 
@@ -67,6 +70,7 @@ static class Program
                 var rows = Engine.Scan(a[1], opt, _ => { }, CancellationToken.None);
                 var sb = new StringBuilder(Csv.Line("Apply", "Type", "Folder", "OldName", "NewName", "Cover", "Genre", "Sources", "Note"));
                 foreach (var r in rows) sb.Append(Csv.Line(r.Apply.ToString(), r.Type, r.Folder, r.OldName, r.NewName, r.Cover, r.Genre, r.Sources, r.Note));
+                if (Web.Offline) sb.Append(Csv.Line("", "", "", "", "", "", "", "", Web.OfflineMessage));
                 File.WriteAllText(a[2], sb.ToString(), new UTF8Encoding(true));
                 return 0;
             }

@@ -17,6 +17,17 @@ public class ReleaseInfo
     public string Genre = "";
     public List<(string Jp, string En)> Cast = new();
     public List<string> Sources = new();
+    // which sources back each value (shops by name, websites from search results by domain), for the 2-source check
+    public Dictionary<string, HashSet<string>> JpSrc = new(), EnSrc = new(StringComparer.OrdinalIgnoreCase), DateSrc = new();
+    public List<(string Domain, string Text)> Snippets = new();   // search-result text near the code, per website
+    public void Back(Dictionary<string, HashSet<string>> d, string value, string source)
+    {
+        if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(source)) return;
+        // a shop and the same shop showing up in search results are one source, not two
+        source = source switch { "neowing" => "neowing.co.jp", "cdjapan" => "cdjapan.co.jp", "dmm" => "dmm.co.jp", "wikipedia" => "wikipedia.org", _ => source };
+        if (!d.TryGetValue(value, out var s)) d[value] = s = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        s.Add(source);
+    }
     // cover candidates
     public List<(List<string> Front, List<string> Back, string From)> Pairs = new();
     public List<(string Url, string From)> Wide = new();     // full jacket, already landscape
@@ -44,11 +55,29 @@ public static class Web
         {
             using var r = Client.GetAsync(url).GetAwaiter().GetResult();
             status = (int)r.StatusCode;
+            Interlocked.Increment(ref Reached);
             if (!r.IsSuccessStatusCode) return null;
             return r.Content.ReadAsStringAsync().GetAwaiter().GetResult();
         }
-        catch { return null; }
+        catch (Exception e) { NoteFailure(e); return null; }
     }
+
+    // connection health: if nothing at all can be reached, the user is told (firewall / security app / offline)
+    public static int Reached, Failed;
+    public static string LastFailure = "";
+    static void NoteFailure(Exception e)
+    {
+        if (e is not (HttpRequestException or TaskCanceledException)) return;
+        Interlocked.Increment(ref Failed);
+        var inner = e;
+        while (inner.InnerException != null) inner = inner.InnerException;
+        LastFailure = inner.Message;
+    }
+    public static bool Offline => Reached == 0 && Failed > 0;
+    public static string OfflineMessage =>
+        $"DiscRenamer couldn't connect to the internet ({LastFailure}). Something is blocking {Environment.ProcessPath}: " +
+        "a VPN app that only lets it use the VPN while the VPN is off (for example a split-tunnel \"Only VPN\" rule in Private Internet Access), " +
+        "a firewall, or a security app.";
 
     /// <summary>Downloads bytes; returns null for errors and for DMM/Neowing "no image" placeholders.</summary>
     public static byte[] GetBytes(string url)
@@ -56,13 +85,14 @@ public static class Web
         try
         {
             using var r = Client.GetAsync(url).GetAwaiter().GetResult();
+            Interlocked.Increment(ref Reached);
             if (!r.IsSuccessStatusCode) return null;
             var final = r.RequestMessage?.RequestUri?.AbsoluteUri ?? "";
             if (Regex.IsMatch(final, "now_printing|noimage|no_image", RegexOptions.IgnoreCase)) return null;
             var b = r.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
             return b.Length < 5000 ? null : b;
         }
-        catch { return null; }
+        catch (Exception e) { NoteFailure(e); return null; }
     }
 }
 
@@ -86,19 +116,101 @@ public static class Sources
         if (m.Success && code.StartsWith("LC")) yield return m.Groups[1].Value + "00" + m.Groups[2].Value;
     }
 
-    public static ReleaseInfo Lookup(string code, string jpHint)
+    public static ReleaseInfo Lookup(string code, string jpHint, string enHint = "")
     {
         lock (Cache) if (Cache.TryGetValue(code, out var c)) return c;
         var info = new ReleaseInfo();
         try { Neowing(code, info); } catch { }
         try { CdJapan(code, info); } catch { }
+        try { RakutenBooks(code, info); } catch { }
+        try { SevenNet(code, info); } catch { }
         try { DmmApi(code, info); } catch { }
         try { ILineCommunications(code, info); } catch { }
         try { DmmPictures(code, info); } catch { }
         try { Wikipedia(info, jpHint); } catch { }
-        try { if (info.Date == "" || info.Cast.Count == 0 || info.Cast.Any(c => c.Jp == "" || c.En == "")) SearchEngines(code, info); } catch { }
+        try
+        {
+            // search when something is missing, or when the names / date aren't yet backed by two separate sources
+            bool missing = info.Date == "" || info.Cast.Count == 0 || info.Cast.Any(c => c.Jp == "" || c.En == "");
+            if (missing || !Confirmed(info, jpHint, enHint)) { try { YahooAuctions(code, info); } catch { } }
+            missing = info.Date == "" || info.Cast.Count == 0 || info.Cast.Any(c => c.Jp == "" || c.En == "");
+            if (missing || !Confirmed(info, jpHint, enHint)) SearchEngines(code, info, jpHint, enHint);
+        }
+        catch { }
         lock (Cache) Cache[code] = info;
         return info;
+    }
+
+    // ---------------------------------------------------------------- the 2-source check
+
+    /// <summary>Same English name, ignoring case and allowing the two words in either order.</summary>
+    public static bool SameEnglish(string a, string b)
+    {
+        a = (a ?? "").Trim().ToLowerInvariant(); b = (b ?? "").Trim().ToLowerInvariant();
+        if (a == "" || b == "") return false;
+        if (a == b) return true;
+        var pa = a.Split(' ', StringSplitOptions.RemoveEmptyEntries); var pb = b.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return pa.Length == 2 && pb.Length == 2 && pa[0] == pb[1] && pa[1] == pb[0];
+    }
+
+    /// <summary>Every separate source that backs this Japanese and this English name for the release.</summary>
+    public static (HashSet<string> Jp, HashSet<string> En) NameSupport(ReleaseInfo info, string jp, string en, string jpHint, string enHint, Dictionary<string, string> names)
+    {
+        var js = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var es = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(jp))
+        {
+            if (info.JpSrc.TryGetValue(jp, out var a)) js.UnionWith(a);
+            foreach (var (d, t) in info.Snippets) if (t.Contains(jp)) js.Add(d);   // a website listing this name next to the code
+            if (jpHint == jp) js.Add("file name");
+        }
+        if (!string.IsNullOrEmpty(en))
+        {
+            foreach (var kv in info.EnSrc) if (SameEnglish(kv.Key, en)) es.UnionWith(kv.Value);
+            foreach (var (d, t) in info.Snippets) if (Ai.EnglishInEvidence(en.ToLowerInvariant(), t)) es.Add(d);
+            if (SameEnglish(enHint, en)) es.Add("file name");
+            if (!string.IsNullOrEmpty(jp) && names.TryGetValue(jp, out var n) && SameEnglish(n, en)) es.Add("your names list");
+        }
+        return (js, es);
+    }
+
+    /// <summary>A date is confirmed when a shop/database gives it, or when at least two websites agree on it.</summary>
+    public static bool DateVerified(ReleaseInfo info, string date)
+    {
+        if (string.IsNullOrEmpty(date) || !info.DateSrc.TryGetValue(date, out var s)) return false;
+        if (s.Overlaps(new[] { "neowing.co.jp", "cdjapan.co.jp", "dmm.co.jp", "wikipedia.org", "rakuten.co.jp", "omni7.jp" })) return true;
+        return s.Count >= 2;
+    }
+
+    /// <summary>True when every performer's Japanese and English name, and the date, have two or more sources.</summary>
+    public static bool Confirmed(ReleaseInfo info, string jpHint, string enHint)
+    {
+        var cast = info.Cast.Where(c => c.Jp != "" || c.En != "").ToList();
+        if (cast.Count == 0 || info.Date == "" || !DateVerified(info, info.Date)) return false;
+        var names = Engine.LoadNames();
+        foreach (var c in cast)
+        {
+            var en = c.Jp != "" && names.TryGetValue(c.Jp, out var n) ? n : c.En;
+            var (js, es) = NameSupport(info, c.Jp, en, jpHint, enHint, names);
+            if (js.Count < 2 || es.Count < 2) return false;
+        }
+        return true;
+    }
+
+    // websites are counted by their site name; the search engines' own links don't count
+    static string SiteOf(string host)
+    {
+        var parts = host.ToLowerInvariant().TrimEnd('.').Split('.');
+        if (parts.Length >= 3 && parts[^2] is "co" or "ne" or "or" or "ac" or "go" or "com") return string.Join(".", parts[^3..]);
+        return parts.Length >= 2 ? string.Join(".", parts[^2..]) : host.ToLowerInvariant();
+    }
+
+    static bool EngineSite(string site)
+    {
+        string searx = "";
+        try { searx = SiteOf(new Uri(SearxUrl.Replace("%s", "x")).Host); } catch { }
+        return site is "yahoo.co.jp" or "yahoo.com" or "bing.com" or "microsoft.com" or "msn.com" or "duckduckgo.com" or "google.com" or "w3.org"
+               || site == searx || Regex.IsMatch(site, @"^[\d.]+$");   // bare IP addresses aren't a website we can count
     }
 
     // ---- 7. Last resort: Yahoo! JAPAN, then SearXNG, then Bing. Only the search engine's own result page is read
@@ -137,7 +249,7 @@ public static class Sources
 
     const string Kana = @"\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}ー";
 
-    static void SearchEngines(string code, ReleaseInfo info)
+    static void SearchEngines(string code, ReleaseInfo info, string jpHint, string enHint)
     {
         // Evidence scorer: every clue near the code adds weight to a candidate value.
         //   Japanese shop labels (発売日 / 出演者 …)      weight 3  - shops and databases, most reliable
@@ -164,30 +276,46 @@ public static class Sources
             var codeRx = Regex.Escape(code).Replace("\\-", "[\\s\\-_]?");      // also "mmr 396", "MMR396"
             var codeHits = Regex.Matches(t, codeRx, RegexOptions.IgnoreCase).ToList();
             var near = codeHits.Select(m => m.Index).ToList();
+            // which website each piece of text belongs to: the nearest result address (shown as https://site › …)
+            var hosts = Regex.Matches(t, @"https?://(?:www\.)?([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+)")
+                .Select(m => (m.Index, Site: SiteOf(m.Groups[1].Value))).Where(h => !EngineSite(h.Site)).ToList();
+            string SiteNear(int pos)
+            {
+                var best = hosts.OrderBy(h => Math.Abs(h.Index - pos)).FirstOrDefault();
+                return best.Site != null && Math.Abs(best.Index - pos) <= 300 ? best.Site : "";
+            }
             int lastEnd = -1;
             foreach (var hit in codeHits)
             {
-                if (evidence.Length > 8000) break;
                 int s0 = Math.Max(Math.Max(0, hit.Index - 120), lastEnd);
                 int e0 = Math.Min(t.Length, hit.Index + 300);
                 if (e0 - s0 < 40) continue;
-                evidence.Append(t, s0, e0 - s0).Append("\n---\n");
+                var site = SiteNear(hit.Index);
+                if (site != "" && info.Snippets.Count < 300) info.Snippets.Add((site, t.Substring(s0, e0 - s0)));
+                if (evidence.Length <= 8000) evidence.Append(t, s0, e0 - s0).Append("\n---\n");
                 lastEnd = e0;
+            }
+            // every clue also records the website it came from, for the 2-source check
+            void VoteAt(Dictionary<string, int> v, Dictionary<string, HashSet<string>> src, string key, int w, int pos)
+            {
+                Vote(v, key, w);
+                var site = SiteNear(pos);
+                if (site != "") info.Back(src, key, site);
             }
             bool Near(int pos) => near.Any(i => pos >= i - 60 && pos <= i + 260);
             const string Sep = @"\s*[:：,、]?\s*";
             const string D = @"((?:19|20)\d\d)\s*[年/.\-]\s*(\d{1,2})\s*[月/.\-]\s*(\d{1,2})";
             string Ymd(Match m) => m.Groups[1].Value + m.Groups[2].Value.PadLeft(2, '0') + m.Groups[3].Value.PadLeft(2, '0');
-            foreach (Match d in Regex.Matches(t, @"(?:商品発売日|発売日|リリース日)" + Sep + D)) if (Near(d.Index)) Vote(dates, Ymd(d), 3);
-            foreach (Match d in Regex.Matches(t, D + @"日?\s*発売")) if (Near(d.Index)) Vote(dates, Ymd(d), 2);
-            foreach (Match d in Regex.Matches(t, @"(?:Release Date|Released)" + Sep + D, RegexOptions.IgnoreCase)) if (Near(d.Index)) Vote(dates, Ymd(d), 1);
+            foreach (Match d in Regex.Matches(t, @"(?:商品発売日|発売日|リリース日)" + Sep + D)) if (Near(d.Index)) VoteAt(dates, info.DateSrc, Ymd(d), 3, d.Index);
+            foreach (Match d in Regex.Matches(t, D + @"日?\s*発売")) if (Near(d.Index)) VoteAt(dates, info.DateSrc, Ymd(d), 2, d.Index);
+            foreach (Match d in Regex.Matches(t, @"(?:Release Date|Released)" + Sep + D, RegexOptions.IgnoreCase)) if (Near(d.Index)) VoteAt(dates, info.DateSrc, Ymd(d), 1, d.Index);
             foreach (Match d in Regex.Matches(t, @"(?:Release Date|Released)" + Sep + @"([A-Z][a-z]+ \d{1,2}, \d{4})"))
-                if (Near(d.Index) && DateTime.TryParseExact(d.Groups[1].Value, "MMMM d, yyyy", CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out var dt)) Vote(dates, dt.ToString("yyyyMMdd"), 1);
+                if (Near(d.Index) && DateTime.TryParseExact(d.Groups[1].Value, "MMMM d, yyyy", CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out var dt)) VoteAt(dates, info.DateSrc, dt.ToString("yyyyMMdd"), 1, d.Index);
 
             foreach (Match c in Regex.Matches(t, @"(?:出演者|出演|AV女優|女優)" + Sep + "([" + Kana + "]{2,8})"))
-                if (Near(c.Index) && !JpJunk(c.Groups[1].Value)) Vote(jp, c.Groups[1].Value, 3);
+                if (Near(c.Index) && !JpJunk(c.Groups[1].Value)) VoteAt(jp, info.JpSrc, c.Groups[1].Value, 3, c.Index);
             foreach (Match c in Regex.Matches(t, @"(?:Actress(?:es)?|Cast|Pornstars?|Starring|Idol)" + Sep + @"([A-Z][a-z]+(?: [A-Z][a-z]+)?)"))
-                if (Near(c.Index) && !Junk(c.Groups[1].Value)) Vote(en, c.Groups[1].Value.ToLowerInvariant(), 2);
+                if (Near(c.Index) && !Junk(c.Groups[1].Value)) VoteAt(en, info.EnSrc, c.Groups[1].Value.ToLowerInvariant(), 2, c.Index);
             // name pairs right after the code: "OME-247 Ayuka Terada 寺田安裕香" / "[ mmr 396 ] 寺田安裕香 ayuka terada"
             foreach (var hit in codeHits)
             {
@@ -200,14 +328,25 @@ public static class Sources
                 else if (m2.Success) { nj = m2.Groups[1].Value; ne = m2.Groups[2].Value; }
                 if (nj == "" || Junk(ne) || JpJunk(nj)) continue;
                 ne = ne.ToLowerInvariant();
-                Vote(jp, nj, 2); Vote(en, ne, 2); Vote(pairs, nj + "|" + ne, 2);
+                VoteAt(jp, info.JpSrc, nj, 2, hit.Index); VoteAt(en, info.EnSrc, ne, 2, hit.Index); Vote(pairs, nj + "|" + ne, 2);
             }
-            // move on to the next engine until every missing field has a clear (score 4+) winner
+            // move on to the next engine until every missing field has a clear (score 4+) winner and the names and
+            // date are backed by two separate sources
             static int Top(Dictionary<string, int> d) => d.Count == 0 ? 0 : d.Values.Max();
             bool needDate = info.Date == "" && Top(dates) < 4;
             bool needJp = (info.Cast.Count == 0 || info.Cast.Any(c => c.Jp == "")) && Top(jp) < 4;
             bool needEn = (info.Cast.Count == 0 || info.Cast.Any(c => c.En == "")) && Top(en) < 4;
-            if (!needDate && !needJp && !needEn) break;
+            bool needConfirm;
+            {
+                var namesMap = Engine.LoadNames();
+                var cj = info.Cast.Count > 0 && info.Cast[0].Jp != "" ? info.Cast[0].Jp : Pick(jp).Key;
+                var ce = info.Cast.Count > 0 && info.Cast[0].En != "" ? info.Cast[0].En : Pick(en).Key;
+                if (cj != "" && namesMap.TryGetValue(cj, out var nm)) ce = nm;
+                var cd = info.Date != "" ? info.Date : Pick(dates).Key;
+                var (js, es) = NameSupport(info, cj, ce, jpHint, enHint, namesMap);
+                needConfirm = js.Count < 2 || es.Count < 2 || cd == "" || !DateVerified(info, cd);
+            }
+            if (!needDate && !needJp && !needEn && !needConfirm) break;
             // still no date after every engine: ask once more, explicitly for the release date
             if (ei == engines.Count - 1 && !extraQuery && info.Date == "" && Top(dates) < 3)
             {
@@ -267,7 +406,9 @@ public static class Sources
                 }
                 if (aiJp && a.Japanese != "")
                 {
-                    if (Ai.JapaneseInEvidence(a.Japanese, ev) && !JpJunk(a.Japanese)) pj = Use(a.Japanese, pj); else rejected.Add(a.Japanese);
+                    // a Japanese name has to be written in Japanese script
+                    if (Ai.JapaneseInEvidence(a.Japanese, ev) && !JpJunk(a.Japanese) && Regex.IsMatch(a.Japanese, "^[" + Kana + @"・\s]+$")) pj = Use(a.Japanese, pj);
+                    else rejected.Add(a.Japanese);
                 }
                 if (aiEn && a.English != "")
                 {
@@ -315,7 +456,12 @@ public static class Sources
             info.Found = true;
             info.Sources.Add("neowing");
             var d = Regex.Match(h, @"itemprop=""releaseDate"">\s*(\d{4})/(\d{2})/(\d{2})");
-            if (d.Success && info.Date == "") info.Date = d.Groups[1].Value + d.Groups[2].Value + d.Groups[3].Value;
+            if (d.Success)
+            {
+                var ymd = d.Groups[1].Value + d.Groups[2].Value + d.Groups[3].Value;
+                if (info.Date == "") info.Date = ymd;
+                info.Back(info.DateSrc, ymd, "neowing");
+            }
             var t = Regex.Match(h, @"property=""og:title"" content=""([^""]*)""");
             var jp = Regex.Matches(h, @"class=""person-name""><i>([^<]+)</i>").Select(m => Html(m.Groups[1].Value)).Distinct().ToList();
             var kw = Regex.Match(h, @"name=""keywords"" content=""([^""]*)""");
@@ -327,6 +473,7 @@ public static class Sources
                 string en = (i > 0 && Regex.IsMatch(parts[i - 1], @"^[A-Za-z][A-Za-z .'\-]+$")) ? parts[i - 1].ToLowerInvariant() : "";
                 if (i > last) last = i;
                 if (!info.Cast.Any(x => x.Jp == j)) info.Cast.Add((j, en));
+                info.Back(info.JpSrc, j, "neowing"); info.Back(info.EnSrc, en, "neowing");
             }
             // brand-new listings often have no cast list yet: keywords are "Title,,English Name,,tags" and the
             // page title is "<title>  <Japanese name> DVD"
@@ -335,7 +482,7 @@ public static class Sources
                 string en = parts.Count > 2 && Regex.IsMatch(parts[2], @"^[A-Za-z][A-Za-z .'\-]+ [A-Za-z][A-Za-z.'\-]+$") ? parts[2].ToLowerInvariant() : "";
                 var tj = t.Success ? Regex.Match(Html(t.Groups[1].Value), @"\s([" + Kana + @"]{2,8})\s+(?:DVD|Blu-ray|BD|UHD)\s*$") : Match.Empty;
                 string j = tj.Success ? tj.Groups[1].Value : "";
-                if (en != "" || j != "") { info.Cast.Add((j, en)); jp.Add(j); last = en != "" ? 2 : -1; }
+                if (en != "" || j != "") { info.Cast.Add((j, en)); jp.Add(j); last = en != "" ? 2 : -1; info.Back(info.JpSrc, j, "neowing"); info.Back(info.EnSrc, en, "neowing"); }
             }
             if (last >= 0 && info.Genre == "")
                 info.Genre = string.Join(" / ", parts.Skip(last + 1).Where(p => p != "" && !Regex.IsMatch(p, @"^[A-Z .'\-]+$")));
@@ -370,11 +517,14 @@ public static class Sources
             info.Found = true;
             info.Sources.Add("cdjapan");
             var d = Regex.Match(h, @"itemprop=""releaseDate"">\s*([A-Za-z]+ \d{1,2}, \d{4})");
-            if (d.Success && info.Date == "" &&
-                DateTime.TryParseExact(d.Groups[1].Value, "MMMM d, yyyy", CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out var dt))
-                info.Date = dt.ToString("yyyyMMdd");
+            if (d.Success && DateTime.TryParseExact(d.Groups[1].Value, "MMMM d, yyyy", CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out var dt))
+            {
+                if (info.Date == "") info.Date = dt.ToString("yyyyMMdd");
+                info.Back(info.DateSrc, dt.ToString("yyyyMMdd"), "cdjapan");
+            }
             var people = Regex.Matches(h, @"<h3 class=""person"">(.*?)</h3>", RegexOptions.Singleline)
                 .SelectMany(m => Regex.Matches(m.Groups[1].Value, @">([^<]+)</a>").Select(x => Html(x.Groups[1].Value).ToLowerInvariant())).ToList();
+            foreach (var p in people) info.Back(info.EnSrc, p, "cdjapan");
             // fill English names for Japanese names that have none, in the same order
             for (int i = 0; i < info.Cast.Count && i < people.Count; i++)
                 if (info.Cast[i].En == "") info.Cast[i] = (info.Cast[i].Jp, people[i]);
@@ -388,6 +538,98 @@ public static class Sources
             if (img.Success) AddPair(info, Abs(img.Groups[1].Value).Replace("http://", "https://"), "cdjapan");
             return;
         }
+    }
+
+    static string StripHtml(string h) =>
+        Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(Regex.Replace(h, @"(?s)<script.*?</script>|<style.*?</style>", " "), "<[^>]+>", " ")), @"\s+", " ");
+
+    static bool SameCode(string a, string code) => CodeVariants(code).Any(v => v.Equals(a.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    static bool IsJapaneseName(string s) => Regex.IsMatch(s ?? "", "^[" + Kana + @"・]{2,12}$") && !JpJunk(s);
+
+    // ---- 2b. Rakuten Books: date, Japanese cast, barcode (JAN) and front cover; only results whose code matches exactly
+    static void RakutenBooks(string code, ReleaseInfo info)
+    {
+        var h = Web.GetString("https://books.rakuten.co.jp/search?sitem=" + Uri.EscapeDataString(code));
+        if (h == null) return;
+        foreach (var item in h.Split("class=\"rbcomp__item-list__item\"").Skip(1))
+        {
+            var isbn = Regex.Match(item, @"rbcomp__item-list__item__isbn[^>]*>\s*JAN：\s*(\d+)\s*\|\s*([^<\s]+)\s*<");
+            if (!isbn.Success || !SameCode(isbn.Groups[2].Value, code)) continue;
+            info.Found = true;
+            info.Sources.Add("rakuten books");
+            var author = Regex.Match(item, @"(?s)rbcomp__item-list__item__author[^>]*>(.*?)</p>");
+            bool fill = info.Cast.Count == 0;   // only name the cast when no shop has; otherwise just back the names
+            foreach (Match a in Regex.Matches(author.Groups[1].Value, @">([^<]+)</a>"))
+            {
+                var name = Html(a.Groups[1].Value);
+                if (!IsJapaneseName(name)) continue;
+                info.Back(info.JpSrc, name, "rakuten.co.jp");
+                if (fill && !info.Cast.Any(c => c.Jp == name)) info.Cast.Add((name, ""));
+            }
+            var d = Regex.Match(item, @"(\d{4})年(\d{2})月(\d{2})日発売");
+            if (d.Success)
+            {
+                var ymd = d.Groups[1].Value + d.Groups[2].Value + d.Groups[3].Value;
+                if (info.Date == "") info.Date = ymd;
+                info.Back(info.DateSrc, ymd, "rakuten.co.jp");
+            }
+            var img = Regex.Match(item, @"<img src=""(https://[^""]+?\.jpg)(?:\?[^""]*)?""");
+            if (img.Success) info.Single.Add((img.Groups[1].Value, "rakuten books"));
+            return;
+        }
+    }
+
+    // ---- 2c. 7net (Seven Net Shopping): performer from the product title "名前／タイトル", full release date
+    static void SevenNet(string code, ReleaseInfo info)
+    {
+        var h = Web.GetString("https://7net.omni7.jp/search/?keyword=" + Uri.EscapeDataString(code) + "&searchKeywordFlg=1");
+        if (h == null) return;
+        foreach (var link in Regex.Matches(h, @"href=""(/detail/\d+\.html)""").Select(m => m.Groups[1].Value).Distinct().Take(3))
+        {
+            var d = Web.GetString("https://7net.omni7.jp" + link);
+            if (d == null) continue;
+            var text = StripHtml(d);
+            if (!Regex.IsMatch(text, @"(?<![A-Za-z0-9])" + Regex.Escape(code) + @"(?!\d)", RegexOptions.IgnoreCase)) continue;   // must be this release
+            var title = Html(Regex.Match(d, @"<title>([^<]*)</title>").Groups[1].Value);
+            var who = Regex.Match(title, @"^([^／]{2,40})／");
+            bool any = false, fill = info.Cast.Count == 0;
+            if (who.Success)
+                foreach (var name in who.Groups[1].Value.Split(new[] { '・', '/', ' ', '　' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!IsJapaneseName(name)) continue;
+                    info.Back(info.JpSrc, name, "omni7.jp"); any = true;
+                    if (fill && !info.Cast.Any(c => c.Jp == name)) info.Cast.Add((name, ""));
+                }
+            var dm = Regex.Match(text, @"発売日[：:]\s*(\d{4})年(\d{1,2})月(\d{1,2})日");
+            if (dm.Success)
+            {
+                var ymd = dm.Groups[1].Value + dm.Groups[2].Value.PadLeft(2, '0') + dm.Groups[3].Value.PadLeft(2, '0');
+                if (info.Date == "") info.Date = ymd;
+                info.Back(info.DateSrc, ymd, "omni7.jp"); any = true;
+            }
+            if (any) { info.Found = true; info.Sources.Add("7net"); return; }
+        }
+    }
+
+    // ---- 2d. Yahoo! Auctions (ended listings): sellers' titles usually carry the code and the performer's name.
+    //          Only listing titles that contain the exact code are used; they back names (and dates) like a website.
+    static void YahooAuctions(string code, ReleaseInfo info)
+    {
+        var q = Uri.EscapeDataString(code);
+        var h = Web.GetString($"https://auctions.yahoo.co.jp/closedsearch/closedsearch?p={q}&va={q}&b=1&n=50");
+        if (h == null) return;
+        var codeRx = new Regex(@"(?<![A-Za-z0-9])" + Regex.Escape(code).Replace("\\-", "[\\s\\-_]?") + @"(?!\d)", RegexOptions.IgnoreCase);
+        int used = 0;
+        foreach (var t in Regex.Matches(h, @"""title"":""((?:[^""\\]|\\.)*)""").Select(m => Regex.Unescape(m.Groups[1].Value)).Distinct())
+        {
+            if (!codeRx.IsMatch(t)) continue;
+            info.Snippets.Add(("auctions.yahoo.co.jp", t));
+            var d = Regex.Match(t, @"((?:19|20)\d\d)[/.年](\d{1,2})[/.月](\d{1,2})");
+            if (d.Success) info.Back(info.DateSrc, d.Groups[1].Value + d.Groups[2].Value.PadLeft(2, '0') + d.Groups[3].Value.PadLeft(2, '0'), "auctions.yahoo.co.jp");
+            if (++used >= 20) break;
+        }
+        if (used > 0) info.Sources.Add("yahoo auctions");
     }
 
     // ---- 3. DMM / FANZA official affiliate API (optional; needs your own free API ID + affiliate ID)
@@ -414,13 +656,13 @@ public static class Sources
                 if (info.Date == "" && it.TryGetProperty("date", out var dd))
                 {
                     var dm = Regex.Match(dd.GetString() ?? "", @"(\d{4})-(\d{2})-(\d{2})");
-                    if (dm.Success) info.Date = dm.Groups[1].Value + dm.Groups[2].Value + dm.Groups[3].Value;
+                    if (dm.Success) { info.Date = dm.Groups[1].Value + dm.Groups[2].Value + dm.Groups[3].Value; info.Back(info.DateSrc, info.Date, "dmm"); }
                 }
                 if (info.Title == "" && it.TryGetProperty("title", out var tt)) info.Title = tt.GetString() ?? "";
                 if (it.TryGetProperty("iteminfo", out var ii))
                 {
                     if (info.Cast.Count == 0 && ii.TryGetProperty("actress", out var act))
-                        foreach (var a in act.EnumerateArray()) if (a.TryGetProperty("name", out var n)) info.Cast.Add((n.GetString() ?? "", ""));
+                        foreach (var a in act.EnumerateArray()) if (a.TryGetProperty("name", out var n)) { info.Cast.Add((n.GetString() ?? "", "")); info.Back(info.JpSrc, n.GetString(), "dmm"); }
                     if (info.Genre == "" && ii.TryGetProperty("genre", out var gen))
                         info.Genre = string.Join(" / ", gen.EnumerateArray().Select(g => g.TryGetProperty("name", out var gn) ? gn.GetString() : "").Where(g => !string.IsNullOrEmpty(g)));
                 }
@@ -477,6 +719,7 @@ public static class Sources
                 var d = Regex.Match(line, @"(\d{4})年(\d{1,2})月(\d{1,2})日");
                 if (!d.Success) continue;
                 info.Date = d.Groups[1].Value + d.Groups[2].Value.PadLeft(2, '0') + d.Groups[3].Value.PadLeft(2, '0');
+                info.Back(info.DateSrc, info.Date, "wikipedia");
                 info.Sources.Add("wikipedia");
                 return;
             }

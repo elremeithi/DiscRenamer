@@ -14,8 +14,8 @@ public class MainForm : Form
     readonly Button btnSettings = Btn("Settings...");
     readonly CheckBox chkCovers = new() { Text = "Download missing covers", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
     readonly CheckBox chkUpgrade = new() { Text = "Replace smaller existing covers (old ones kept in _replaced-covers)", AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
-    readonly RadioButton radKeep = new() { Text = "Keep folders as they are", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
-    readonly RadioButton radMerge = new() { Text = "Merge everything into the top folder and delete empty folders", AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
+    readonly RadioButton radKeep = new() { Text = "Keep folders as they are", AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
+    readonly RadioButton radMerge = new() { Text = "Merge everything into the top folder and delete empty folders", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
     readonly DataGridView grid = new() { Dock = DockStyle.Fill, AllowUserToAddRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.CellSelect,
         ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize, AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None };
     readonly PictureBox pic = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(40, 40, 40) };
@@ -113,7 +113,7 @@ public class MainForm : Form
         bar.Size = new Size(S(160), S(16));
         bottom.Controls.Add(status, 0, 0); bottom.Controls.Add(bar, 1, 0);
         root.Controls.Add(bottom, 0, 2);
-        status.Text = "Pick a folder and press Scan. Nothing changes until you press Apply.";
+        status.Text = "Pick a folder and press Scan, or drag a folder onto this window. Nothing changes until you press Apply.";
 
         foreach (var c in Cols)
         {
@@ -167,6 +167,41 @@ public class MainForm : Form
         btnFindCover.Click += async (_, _) => await PreviewCoverAsync();
         grid.CurrentCellDirtyStateChanged += (_, _) => { if (grid.IsCurrentCellDirty) grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
         grid.CellValueChanged += OnCellChanged;
+
+        // drag and drop: a folder (or a file, meaning its folder) dropped anywhere on the window is scanned
+        foreach (var c in new Control[] { this, root, toolbar, row1, row2, row3, txtFolder, grid, split, split.Panel1, split.Panel2, preview, pic, picInfo, bottom, status })
+        {
+            c.AllowDrop = true;
+            c.DragEnter += OnDragEnter;
+            c.DragOver += OnDragEnter;
+            c.DragDrop += OnDragDrop;
+        }
+        // started with a folder (dropped on the exe or its icon): scan it straight away
+        Shown += async (_, _) => { if (Directory.Exists(txtFolder.Text.Trim())) await ScanAsync(); };
+    }
+
+    static string DroppedFolder(DragEventArgs e)
+    {
+        if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0) return null;
+        var p = paths[0];
+        if (Directory.Exists(p)) return p;
+        if (File.Exists(p)) return Path.GetDirectoryName(p);
+        return null;
+    }
+
+    void OnDragEnter(object sender, DragEventArgs e)
+    {
+        bool ok = !btnStop.Enabled && DroppedFolder(e) != null;   // not while a scan or apply is running
+        e.Effect = ok ? DragDropEffects.Copy : DragDropEffects.None;
+    }
+
+    async void OnDragDrop(object sender, DragEventArgs e)
+    {
+        var folder = DroppedFolder(e);
+        if (folder == null || btnStop.Enabled) return;
+        txtFolder.Text = folder;
+        Activate();
+        await ScanAsync();
     }
 
     // the select-all box ticks every row; Apply simply skips rows that have nothing to do
@@ -199,6 +234,7 @@ public class MainForm : Form
             int ready = rows.Count(r => r.Apply);
             int need = rows.Count(r => !r.Apply && !r.NoCode && !r.AlreadyNamed);
             Say($"{ready} rows ticked and ready. {need} need your input (yellow): fill the blanks, then tick them. Grey rows are left alone.");
+            if (Web.Offline) { Say(Web.OfflineMessage); MessageBox.Show(this, Web.OfflineMessage, "No internet connection", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
         catch (OperationCanceledException) { Say("Scan stopped."); }
         catch (Exception e) { Say("Scan failed: " + e.Message); }
@@ -361,8 +397,8 @@ public class MainForm : Form
         var ap = Lbl("Local AI model (optional)", true); ap.Margin = new Padding(3, S(14), 3, 3); Full(ap);
         Full(Lbl("A model you run yourself (Ollama, LM Studio, llama.cpp …). It reads only the search snippets, and its answers are used only if they appear in those snippets.", c: Color.DimGray));
         var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(400) };
-        mode.Items.AddRange(new object[] { "Off", "When a search engine is rate-limiting (default)", "For every unsure result" });
-        mode.SelectedIndex = Ai.Mode == "off" ? 0 : Ai.Mode == "unsure" ? 2 : 1;
+        mode.Items.AddRange(new object[] { "Off", "When a search engine is rate-limiting", "For every unsure result (default)" });
+        mode.SelectedIndex = Ai.Mode == "off" ? 0 : Ai.Mode == "ratelimited" ? 1 : 2;
         g.Controls.Add(Lbl("Use it")); g.Controls.Add(mode);
         var style = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
         style.Items.AddRange(new object[] { "Ollama", "OpenAI-compatible (LM Studio, llama.cpp, vLLM …)" });
@@ -397,7 +433,7 @@ public class MainForm : Form
             {
                 Ai.StartSetup(model);
                 style.SelectedIndex = 0; tU.Text = "http://localhost:11434";
-                if (mode.SelectedIndex == 0) mode.SelectedIndex = 1;
+                if (mode.SelectedIndex == 0) mode.SelectedIndex = 2;
             }
             catch (Exception ex) { MessageBox.Show(f, "Could not start the setup: " + ex.Message + "\n\nYou can install Ollama yourself from ollama.com.", "Local AI"); }
         }
