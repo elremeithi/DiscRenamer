@@ -33,6 +33,9 @@ Files that are already renamed but have no cover get a cover search too.
 |---|---|---|
 | 1 | neowing.co.jp | Date, Japanese cast, English cast, genre tags, large front + back images |
 | 2 | cdjapan.co.jp | Date, English cast names, front + back images |
+| 2b | books.rakuten.co.jp (Rakuten Books) | Date, Japanese cast, barcode, front cover (only results whose code matches exactly) |
+| 2c | 7net.omni7.jp (Seven Net Shopping) | Japanese cast (from the "名前／タイトル" product title), full release date |
+| 2d | auctions.yahoo.co.jp (ended listings) | Sellers' listing titles with the exact code: confirm the performer, sometimes the date |
 | 3 | DMM / FANZA affiliate API (optional, **Settings...**) | Date, cast and genre for titles the shops don't sell, such as adult labels |
 | 4 | file.i-one.tv | Line Communications' own front covers (LC* codes) |
 | 5 | pics.dmm.com / pics.dmm.co.jp | Ready-made full jacket (back + spine + front) for almost every idol/adult disc |

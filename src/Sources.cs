@@ -122,6 +122,8 @@ public static class Sources
         var info = new ReleaseInfo();
         try { Neowing(code, info); } catch { }
         try { CdJapan(code, info); } catch { }
+        try { RakutenBooks(code, info); } catch { }
+        try { SevenNet(code, info); } catch { }
         try { DmmApi(code, info); } catch { }
         try { ILineCommunications(code, info); } catch { }
         try { DmmPictures(code, info); } catch { }
@@ -130,6 +132,8 @@ public static class Sources
         {
             // search when something is missing, or when the names / date aren't yet backed by two separate sources
             bool missing = info.Date == "" || info.Cast.Count == 0 || info.Cast.Any(c => c.Jp == "" || c.En == "");
+            if (missing || !Confirmed(info, jpHint, enHint)) { try { YahooAuctions(code, info); } catch { } }
+            missing = info.Date == "" || info.Cast.Count == 0 || info.Cast.Any(c => c.Jp == "" || c.En == "");
             if (missing || !Confirmed(info, jpHint, enHint)) SearchEngines(code, info, jpHint, enHint);
         }
         catch { }
@@ -174,7 +178,7 @@ public static class Sources
     public static bool DateVerified(ReleaseInfo info, string date)
     {
         if (string.IsNullOrEmpty(date) || !info.DateSrc.TryGetValue(date, out var s)) return false;
-        if (s.Overlaps(new[] { "neowing.co.jp", "cdjapan.co.jp", "dmm.co.jp", "wikipedia.org" })) return true;
+        if (s.Overlaps(new[] { "neowing.co.jp", "cdjapan.co.jp", "dmm.co.jp", "wikipedia.org", "rakuten.co.jp", "omni7.jp" })) return true;
         return s.Count >= 2;
     }
 
@@ -534,6 +538,98 @@ public static class Sources
             if (img.Success) AddPair(info, Abs(img.Groups[1].Value).Replace("http://", "https://"), "cdjapan");
             return;
         }
+    }
+
+    static string StripHtml(string h) =>
+        Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(Regex.Replace(h, @"(?s)<script.*?</script>|<style.*?</style>", " "), "<[^>]+>", " ")), @"\s+", " ");
+
+    static bool SameCode(string a, string code) => CodeVariants(code).Any(v => v.Equals(a.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    static bool IsJapaneseName(string s) => Regex.IsMatch(s ?? "", "^[" + Kana + @"・]{2,12}$") && !JpJunk(s);
+
+    // ---- 2b. Rakuten Books: date, Japanese cast, barcode (JAN) and front cover; only results whose code matches exactly
+    static void RakutenBooks(string code, ReleaseInfo info)
+    {
+        var h = Web.GetString("https://books.rakuten.co.jp/search?sitem=" + Uri.EscapeDataString(code));
+        if (h == null) return;
+        foreach (var item in h.Split("class=\"rbcomp__item-list__item\"").Skip(1))
+        {
+            var isbn = Regex.Match(item, @"rbcomp__item-list__item__isbn[^>]*>\s*JAN：\s*(\d+)\s*\|\s*([^<\s]+)\s*<");
+            if (!isbn.Success || !SameCode(isbn.Groups[2].Value, code)) continue;
+            info.Found = true;
+            info.Sources.Add("rakuten books");
+            var author = Regex.Match(item, @"(?s)rbcomp__item-list__item__author[^>]*>(.*?)</p>");
+            bool fill = info.Cast.Count == 0;   // only name the cast when no shop has; otherwise just back the names
+            foreach (Match a in Regex.Matches(author.Groups[1].Value, @">([^<]+)</a>"))
+            {
+                var name = Html(a.Groups[1].Value);
+                if (!IsJapaneseName(name)) continue;
+                info.Back(info.JpSrc, name, "rakuten.co.jp");
+                if (fill && !info.Cast.Any(c => c.Jp == name)) info.Cast.Add((name, ""));
+            }
+            var d = Regex.Match(item, @"(\d{4})年(\d{2})月(\d{2})日発売");
+            if (d.Success)
+            {
+                var ymd = d.Groups[1].Value + d.Groups[2].Value + d.Groups[3].Value;
+                if (info.Date == "") info.Date = ymd;
+                info.Back(info.DateSrc, ymd, "rakuten.co.jp");
+            }
+            var img = Regex.Match(item, @"<img src=""(https://[^""]+?\.jpg)(?:\?[^""]*)?""");
+            if (img.Success) info.Single.Add((img.Groups[1].Value, "rakuten books"));
+            return;
+        }
+    }
+
+    // ---- 2c. 7net (Seven Net Shopping): performer from the product title "名前／タイトル", full release date
+    static void SevenNet(string code, ReleaseInfo info)
+    {
+        var h = Web.GetString("https://7net.omni7.jp/search/?keyword=" + Uri.EscapeDataString(code) + "&searchKeywordFlg=1");
+        if (h == null) return;
+        foreach (var link in Regex.Matches(h, @"href=""(/detail/\d+\.html)""").Select(m => m.Groups[1].Value).Distinct().Take(3))
+        {
+            var d = Web.GetString("https://7net.omni7.jp" + link);
+            if (d == null) continue;
+            var text = StripHtml(d);
+            if (!Regex.IsMatch(text, @"(?<![A-Za-z0-9])" + Regex.Escape(code) + @"(?!\d)", RegexOptions.IgnoreCase)) continue;   // must be this release
+            var title = Html(Regex.Match(d, @"<title>([^<]*)</title>").Groups[1].Value);
+            var who = Regex.Match(title, @"^([^／]{2,40})／");
+            bool any = false, fill = info.Cast.Count == 0;
+            if (who.Success)
+                foreach (var name in who.Groups[1].Value.Split(new[] { '・', '/', ' ', '　' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!IsJapaneseName(name)) continue;
+                    info.Back(info.JpSrc, name, "omni7.jp"); any = true;
+                    if (fill && !info.Cast.Any(c => c.Jp == name)) info.Cast.Add((name, ""));
+                }
+            var dm = Regex.Match(text, @"発売日[：:]\s*(\d{4})年(\d{1,2})月(\d{1,2})日");
+            if (dm.Success)
+            {
+                var ymd = dm.Groups[1].Value + dm.Groups[2].Value.PadLeft(2, '0') + dm.Groups[3].Value.PadLeft(2, '0');
+                if (info.Date == "") info.Date = ymd;
+                info.Back(info.DateSrc, ymd, "omni7.jp"); any = true;
+            }
+            if (any) { info.Found = true; info.Sources.Add("7net"); return; }
+        }
+    }
+
+    // ---- 2d. Yahoo! Auctions (ended listings): sellers' titles usually carry the code and the performer's name.
+    //          Only listing titles that contain the exact code are used; they back names (and dates) like a website.
+    static void YahooAuctions(string code, ReleaseInfo info)
+    {
+        var q = Uri.EscapeDataString(code);
+        var h = Web.GetString($"https://auctions.yahoo.co.jp/closedsearch/closedsearch?p={q}&va={q}&b=1&n=50");
+        if (h == null) return;
+        var codeRx = new Regex(@"(?<![A-Za-z0-9])" + Regex.Escape(code).Replace("\\-", "[\\s\\-_]?") + @"(?!\d)", RegexOptions.IgnoreCase);
+        int used = 0;
+        foreach (var t in Regex.Matches(h, @"""title"":""((?:[^""\\]|\\.)*)""").Select(m => Regex.Unescape(m.Groups[1].Value)).Distinct())
+        {
+            if (!codeRx.IsMatch(t)) continue;
+            info.Snippets.Add(("auctions.yahoo.co.jp", t));
+            var d = Regex.Match(t, @"((?:19|20)\d\d)[/.年](\d{1,2})[/.月](\d{1,2})");
+            if (d.Success) info.Back(info.DateSrc, d.Groups[1].Value + d.Groups[2].Value.PadLeft(2, '0') + d.Groups[3].Value.PadLeft(2, '0'), "auctions.yahoo.co.jp");
+            if (++used >= 20) break;
+        }
+        if (used > 0) info.Sources.Add("yahoo auctions");
     }
 
     // ---- 3. DMM / FANZA official affiliate API (optional; needs your own free API ID + affiliate ID)
