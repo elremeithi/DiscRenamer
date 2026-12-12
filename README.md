@@ -10,16 +10,19 @@ It also downloads the largest cover it can find, stitching the back and front si
 
 Double-click `app\DiscRenamer.exe`. You need the .NET 8 Desktop Runtime, which is already on this PC. Keep `names.csv` in the same folder as the exe.
 
-1. **Folder...**, then **Scan**. Network paths such as `\\s71\myfolders\...` work.
+1. **Folder...**, then **Scan**. Network paths such as `\\s71\myfolders\...` work. Scan does all the finding: release codes, dates, names and covers. **Apply** only renames, moves and saves what the table shows.
 2. Check the table:
    - **Every title is ticked** after a scan, yellow ones included.
    - **Yellow rows** aren't fully confirmed: a name or the date isn't backed by two sources, something is missing, or a check flagged it. Look at them before applying, or untick them. A row still missing a date (YYYYMMDD), a name or a resolution is skipped at Apply until you fill it in. English names you type are remembered in `names.csv`.
    - **Copies of one title:** when several files have the same release code (and suffix) in one folder, or anywhere when merging into the top folder, the biggest is the main one. The others get `dup` and their resolution at the end of the name, plus a number if needed: `… 720p dup720.mp4`, `… 720p dup720-2.mkv`. A file that's already renamed stays the main one. The Note column shows the sizes.
+   - **No release code in the name:** a file named `name - title` (`風友セリーヌ - Eight.avi`, `Celine Kazetomo - Megami No Sugao.avi`) is searched on the web by name and title, and the code mentioned most often is used (`EIGHT-113D`, `EVDV-52037`). A romaji name is first matched to the Japanese one, since titles are listed in Japanese. The release must list the same person, or the file is left alone. These rows are yellow, with a note to check.
+   - **Cover column:** what the scan found online (`found: back+front stitched 998x712 (neowing)`, `none found online`, `replace with bigger: …`). Apply saves exactly that. If you change a row's code, its cover is searched again at Apply.
    - **Grey rows** are left alone: they have no release code, or they're already renamed and already have a cover.
    - **Suffix**: `sample`, `special` or `enhanced` is added when the file name or a small file size suggests it. Clear the cell if that's wrong. If two files would still get the same name, the row is unticked until you give one of them a suffix.
+   - **Aiarty:** when the old name contains `aiarty` (an Aiarty-upscaled copy), it's kept at the very end of the new name, as written: `TSDS-43099_aiarty-ahq12-2x.mp4` → `… 1080p aiarty.mp4`. Its cover gets the same name. An Aiarty copy isn't treated as a duplicate of the original.
    - **Show best cover for selected row** previews the cover the app would save.
 3. Options:
-   - **Download missing covers** (on by default)
+   - **Download missing covers** (on by default): searched during the scan, saved at Apply. Set this before you scan.
    - **Replace smaller existing covers**: the old cover is kept in `_replaced-covers\`.
    - **Folders:**
      - **Merge everything into the top folder and delete empty folders** (default): every file, including ones that weren't renamed, is moved into the folder you scanned. DVD/Blu-ray folders move up whole. Undo puts everything back.

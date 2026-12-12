@@ -284,7 +284,7 @@ public class MainForm : Form
             }
             switch (name)
             {
-                case "Code": r.Code = val.ToUpperInvariant(); break;
+                case "Code": r.Code = val.ToUpperInvariant(); r.Found = null; r.CoverSearched = false; break;   // the cover is searched again at Apply
                 case "Date": r.Date = val; break;
                 case "English": r.English = val.ToLowerInvariant(); Engine.RememberName(r.Japanese, r.English); break;
                 case "Japanese": r.Japanese = val; break;
@@ -327,7 +327,7 @@ public class MainForm : Form
         if (grid.CurrentRow?.Tag is not Row r || r.Code == "") { picInfo.Text = "Select a row that has a release code."; return; }
         picInfo.Text = "Searching covers for " + r.Code + "...";
         var code = r.Code; var info = r.Info;
-        var best = await Task.Run(() => Covers.Find(code, info ?? Sources.Lookup(code, "")));
+        var best = (r.Video ?? r).Found ?? await Task.Run(() => Covers.Find(code, info ?? Sources.Lookup(code, "")));   // found during the scan
         if (best == null) { pic.Image = null; picInfo.Text = "No cover found online for " + code; return; }
         using var ms = new MemoryStream(best.Data);
         pic.Image = Image.FromStream(ms);
@@ -344,7 +344,7 @@ public class MainForm : Form
         var opt = Opt();
         int n = rows.Count(r => r.Apply && !r.AlreadyNamed);
         var msg = $"Rename {n} files";
-        if (opt.DownloadCovers) msg += ", download missing covers (largest found, back+front side by side when possible)";
+        if (opt.DownloadCovers) msg += ", save the covers the scan found (see the Cover column)";
         if (opt.UpgradeCovers) msg += ", replace smaller covers";
         if (opt.Flatten) msg += ", move ALL files into the top folder and remove emptied subfolders";
         int unsure = rows.Count(r => r.Apply && r.Type == "video" && r.Unsure);

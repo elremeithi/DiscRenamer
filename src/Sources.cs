@@ -253,6 +253,22 @@ public static class Sources
         return Regex.Replace(WebUtility.HtmlDecode(h), @"\s+", " ");
     }
 
+    /// <summary>The text of the first enabled search engine that answers for this query ("" if none). probe: a word the results must contain.</summary>
+    public static string SearchWeb(string query, string probe)
+    {
+        var q = Uri.EscapeDataString(query);
+        var engines = new List<string>();
+        if (UseYahoo) engines.Add("https://search.yahoo.co.jp/search?p=" + q);
+        if (UseSearx && SearxUrl.Contains("%s")) engines.Add(SearxUrl.Replace("%s", q));
+        if (UseBing) engines.Add("https://www.bing.com/search?setlang=ja&q=" + q);
+        foreach (var url in engines)
+        {
+            var t = SearchText(url, probe);
+            if (t != "" && t.Contains(probe, StringComparison.OrdinalIgnoreCase)) return t;
+        }
+        return "";
+    }
+
     const string Kana = @"\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}ー";
 
     static void SearchEngines(string code, ReleaseInfo info, string jpHint, string enHint)
@@ -478,7 +494,8 @@ public static class Sources
     static readonly HashSet<string> JunkWords = new(StringComparer.OrdinalIgnoreCase)
     { "release", "date", "code", "studio", "video", "videos", "download", "watch", "online", "english", "sub", "free", "full", "jav", "hd",
       "mp", "sd", "fhd", "uhd", "x264", "x265", "hevc", "avc", "aac", "rip", "remux", "main", "jig", "new", "old", "copy", "part", "disc", "cd",
-      "idol", "gravure", "image", "director", "label", "maker", "series", "genre", "page", "the", "and", "with", "dvd", "blu", "ray" };
+      "idol", "gravure", "image", "director", "label", "maker", "series", "genre", "page", "the", "and", "with", "dvd", "blu", "ray",
+      "www", "http", "https", "com", "net", "org", "youiv", "aiarty" };   // website watermarks such as "www.youiv.net" are never names
     // Japanese words that look like names but are labels, shops or genres
     static readonly string[] JpJunkWords = { "ワン", "アイドル", "グラビア", "イメージ", "映像", "通販", "ブルーレイ", "ディスク", "発売", "品番", "収録", "特典",
         "ライン", "コミュニケーション", "スパイス", "ビジュアル", "竹書房", "双葉社", "駿河屋", "楽天", "女優", "出演", "限定", "新品", "中古", "動画", "配信", "作品", "一覧" };

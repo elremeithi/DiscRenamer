@@ -13,6 +13,8 @@ public class Row
     public string NewName = "", Cover = "", Genre = "", Sources = "", Note = "";
     public bool CodeGuessed, AlreadyNamed, NoCode, NeedsCheck;
     public bool Unsure;                 // not fully confirmed: ticked anyway, but shown yellow so it gets a look
+    public CoverResult Found;           // the online cover the scan found (saved at Apply)
+    public bool CoverSearched;          // the scan already searched online covers for this title
     public string Dup = "";             // a smaller copy of a title another file already has: "dup720", "dup1080-2" …
     public bool IsDisc;                 // a DVD/Blu-ray folder: the folder is renamed, its files are not
     public bool Verified, Learned;      // names + date backed by 2+ sources / a name learned from another title
@@ -38,7 +40,7 @@ public static class Engine
 {
     public static readonly string[] VideoExt = { ".mp4", ".mkv", ".avi", ".wmv", ".m4v", ".mov", ".ts", ".flv", ".m2ts", ".iso" };
     public static readonly string[] ImageExt = { ".jpg", ".jpeg", ".png", ".webp" };
-    static readonly Regex DoneName = new(@"^\d{8} ([A-Z]{2,6}(?:-[A-Z]{2}-?|-)\d{2,5}) - ", RegexOptions.Compiled);
+    static readonly Regex DoneName = new(@"^\d{8} ([A-Z]{2,6}(?:-[A-Z]{2}-?|-)\d{2,5}[A-Z]?) - ", RegexOptions.Compiled);
 
     // ---------------------------------------------------------------- names.csv
 
@@ -51,14 +53,14 @@ public static class Engine
         foreach (var line in File.ReadAllLines(NamesFile, Encoding.UTF8).Skip(1))
         {
             var f = Csv.Split(line);
-            if (f.Count >= 2 && f[0] != "" && f[1] != "") d[f[0].Trim()] = f[1].Trim().ToLowerInvariant();
+            if (f.Count >= 2 && f[0] != "" && f[1] != "" && !Sources.Junk(f[1].Trim().ToLowerInvariant())) d[f[0].Trim()] = f[1].Trim().ToLowerInvariant();
         }
         return d;
     }
 
     public static void RememberName(string jp, string en)
     {
-        if (string.IsNullOrWhiteSpace(jp) || string.IsNullOrWhiteSpace(en) || jp.Contains(' ')) return;
+        if (string.IsNullOrWhiteSpace(jp) || string.IsNullOrWhiteSpace(en) || jp.Contains(' ') || Sources.Junk(en.Trim().ToLowerInvariant())) return;
         var d = LoadNames();
         d[jp.Trim()] = en.Trim().ToLowerInvariant();
         var sb = new StringBuilder("\"Japanese\",\"English\"\r\n");
@@ -106,6 +108,9 @@ public static class Engine
         if (Regex.IsMatch(f.Name.ToLowerInvariant(), @"_mhb|hhb|_w\.") || f.Length < 300L * 1024 * 1024) return "sample";
         return "";
     }
+
+    /// <summary>"aiarty" (an Aiarty-upscaled copy) as it's written in the old name, or "": it stays at the very end of the new name.</summary>
+    public static string Aiarty(Row r) => Regex.Match(r.OldName ?? "", "aiarty", RegexOptions.IgnoreCase) is { Success: true } m ? m.Value : "";
 
     static string KeywordSuffix(string name)
     {
@@ -214,10 +219,65 @@ public static class Engine
         return "";
     }
 
+    /// <summary>
+    /// A file with no release code but "name - title" (e.g. "風友セリーヌ - Eight", "Celine Kazetomo - Megami No Sugao"):
+    /// the web is searched for the name and title, and the code mentioned most often wins. A romaji name is first
+    /// turned into the Japanese one (the name written next to it most often), since titles are listed in Japanese.
+    /// </summary>
+    static (string Code, string Jp, string En)? CodeFromNameTitle(string baseName)
+    {
+        if (!(Sources.UseYahoo || Sources.UseSearx || Sources.UseBing)) return null;
+        var b = Regex.Replace(baseName, @"[\[\(【].*?[\]\)】]|aiarty\S*|\b\d{3,4}p\b|\b(sample|special|enhanced)\b", " ", RegexOptions.IgnoreCase);
+        var parts = Regex.Split(b, @"\s+[-–—]\s+|\s*_-_\s*").Select(x => x.Trim(' ', '_', '.')).Where(x => x != "").ToList();
+        if (parts.Count < 2) return null;   // a name and a title are needed
+        var name = parts[0]; var title = string.Join(" ", parts.Skip(1));
+        var jp = JpFromName(name) == name ? name : "";
+        var en = jp == "" && Regex.IsMatch(name, @"^[A-Za-z][A-Za-z .'-]{2,40}$") ? name.ToLowerInvariant() : "";
+        if (jp == "" && en == "") return null;
+
+        var junk = new HashSet<string> { "ISBN", "ISSN", "JAN", "ASIN", "HTTP", "HTTPS", "AVI", "MP", "MKV", "WMV", "DVD", "BD", "CD", "HD", "FHD", "UHD",
+            "ID", "NO", "VOL", "PART", "PDF", "ZIP", "RAR", "JPG", "PNG", "UTF", "ISO", "GB", "MB", "KB", "SS", "PC", "TV", "FC", "COVID" };
+        var score = new Dictionary<string, int>();
+        void Count(string text)
+        {
+            foreach (Match m in Regex.Matches(text, @"(?<![A-Za-z0-9])([A-Z]{2,6})\s?-?\s?(\d{2,5})([A-Z])?(?![A-Za-z0-9])"))
+                if (!junk.Contains(m.Groups[1].Value))
+                {
+                    var c = m.Groups[1].Value + "-" + m.Groups[2].Value + m.Groups[3].Value;
+                    score[c] = score.GetValueOrDefault(c) + 1;
+                }
+        }
+        (string, int, int) Best() { var o = score.OrderByDescending(x => x.Value).ToList(); return o.Count == 0 ? ("", 0, 0) : (o[0].Key, o[0].Value, o.Count > 1 ? o[1].Value : 0); }
+
+        Count(Sources.SearchWeb(name + " " + title, name));
+        var (code, n1, n2) = Best();
+        if ((n1 < 2 || n1 == n2) && jp == "")
+        {
+            // the Japanese name: the one written right next to the romaji name most often
+            var t = Sources.SearchWeb("\"" + name + "\" DVD", name);
+            var near = new Dictionary<string, int>();
+            foreach (Match m in Regex.Matches(t, Regex.Escape(name), RegexOptions.IgnoreCase))
+            {
+                var win = t.Substring(Math.Max(0, m.Index - 25), Math.Min(t.Length, m.Index + m.Length + 25) - Math.Max(0, m.Index - 25));
+                foreach (Match k in Regex.Matches(win, @"[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}ー]{3,8}"))
+                    near[k.Value] = near.GetValueOrDefault(k.Value) + 1;
+            }
+            var top = near.OrderByDescending(x => x.Value).FirstOrDefault();
+            if (top.Value >= 3)
+            {
+                jp = top.Key;
+                Count(Sources.SearchWeb(jp + " " + title, jp));
+                (code, n1, n2) = Best();
+            }
+        }
+        if (n1 < 2 || n1 == n2) return null;
+        return (code, jp, en);
+    }
+
     static string EnFromName(string s, string code)
     {
         s = Regex.Replace(s, Regex.Escape(code), " ", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"\S*\.(com|net|pw|tv|org)\S*|\[[^\]]*\]|\d+\S*|GROUP|enhanced|special|sample|4k|fhd|uhd|bd|dvd", " ", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\S*\.(com|net|pw|tv|org|cc|me|xyz|info|asia)\S*|www\W+\w+(\W+\w{2,4}\b)?|\[[^\]]*\]|aiarty[^\s_]*|\d+\S*|GROUP|enhanced|special|sample|4k|fhd|uhd|bd|dvd", " ", RegexOptions.IgnoreCase);
         var words = Regex.Matches(s, @"(?<![A-Za-z])[A-Za-z]{2,}(?![A-Za-z])").Select(m => m.Value.ToLowerInvariant()).Where(w => !Sources.Junk(w)).ToList();
         return words.Count >= 2 ? string.Join(" ", words.Take(2)) : "";
     }
@@ -302,7 +362,7 @@ public static class Engine
         var alt = EnglishVariants(v);
         var english = alt.Count == 0 ? r.English : $"{r.English} ({string.Join(", ", alt)})";
         var name = string.Join(" ", new[] { english, r.Japanese }.Where(x => !string.IsNullOrWhiteSpace(x)));
-        var b = $"{r.Date} {r.Code} - {name} {(r.Res != "" ? r.Res + "p" : "")} {r.Suffix} {v.Dup}";
+        var b = $"{r.Date} {r.Code} - {name} {(r.Res != "" ? r.Res + "p" : "")} {r.Suffix} {v.Dup} {Aiarty(v)}";
         b = Regex.Replace(b, @"\s+", " ").Trim();
         return Regex.Replace(b, @"[\\/:*?""<>|]", "");
     }
@@ -408,7 +468,7 @@ public static class Engine
             if (done.Success)
             {
                 r.AlreadyNamed = true; r.Code = done.Groups[1].Value; r.NewName = v.Name;
-                var sm = Regex.Match(v.Base, @"\d+p (special|enhanced|sample)$");
+                var sm = Regex.Match(v.Base, @"\d+p (special|enhanced|sample)( |$)");
                 if (sm.Success) r.Suffix = sm.Groups[1].Value;
                 var coverDir = (v.IsDisc ? v.Full : v.Dir).TrimEnd('\\');
                 var same = images.FirstOrDefault(im => string.Equals(im.DirectoryName.TrimEnd('\\'), coverDir, StringComparison.OrdinalIgnoreCase) && Path.GetFileNameWithoutExtension(im.Name) == v.Base);
@@ -417,16 +477,35 @@ public static class Engine
                 continue;
             }
             var c = GetCode(v.Base) ?? GetCode(v.DirName);
+            (string Code, string Jp, string En)? byName = null;
+            if (c == null)
+            {
+                progress($"Looking up {i} of {items.Count}: {v.Name} (searching the web for the name and title)");
+                byName = CodeFromNameTitle(v.Base);
+                if (byName != null) c = (byName.Value.Code, true);
+            }
             if (c == null) { r.NoCode = true; r.Note = v.IsDisc ? "disc folder without a release code in its name" : "no release code in name"; continue; }
             r.Code = c.Value.Code; r.CodeGuessed = c.Value.Guess;
             var h = v.IsDisc ? DiscHeight(v.Full) : Height(v.Full);
             r.Res = h > 0 ? h.ToString() : "";
             r.Suffix = v.IsDisc ? KeywordSuffix(v.Name) : Suffix(v.File);
             if (v.IsDisc) r.Note += "disc folder: the folder is renamed, its files are kept as they are; ";
-            var jpHint = JpFromName(v.Name);
-            var enHint = EnFromName(v.Base, r.Code);
+            var jpHint = byName?.Jp is { Length: > 0 } bj ? bj : JpFromName(v.Name);
+            var enHint = byName?.En is { Length: > 0 } be ? be : EnFromName(v.Base, r.Code);
             // the names in the file name count as one source; the lookup searches until a second source agrees
             var info = Sources.Lookup(r.Code, jpHint, enHint);
+            if (byName != null)
+            {
+                // the code came from a web search: the release must list the same person
+                var people = info.Cast.Where(x => x.Jp != "" || x.En != "").ToList();
+                bool same = people.Any(x => (jpHint != "" && x.Jp == jpHint) || (enHint != "" && x.En != "" && Sources.Romaji(x.En) == Sources.Romaji(enHint)));
+                if (people.Count > 0 && !same)
+                {
+                    r.Code = ""; r.CodeGuessed = false; r.NoCode = true; r.Res = ""; r.Suffix = ""; r.Note = $"no release code in name; the web suggested {c.Value.Code}, but its cast is someone else";
+                    continue;
+                }
+                r.Note += $"no code in the name: {r.Code} found by searching the web for the name and title - check; ";
+            }
             r.Info = info;
             r.JpHint = jpHint; r.EnHint = enHint;
             r.Date = info.Date; r.Genre = info.Genre; r.Sources = string.Join(", ", info.Sources.Distinct());
@@ -650,6 +729,29 @@ public static class Engine
             else if (!r.NoCode) { r.Unsure = !(Ready(r) && r.Verified && !r.NeedsCheck); r.Apply = true; }
         }
         foreach (var r in rows.Where(x => x.Type is "cover" or "extra" or "pictures" && x.Video != null)) r.Unsure = r.Video.Unsure;
+
+        // covers are found now, during the scan, so the table shows what Apply will save; Apply only writes them
+        if (opt.DownloadCovers || opt.UpgradeCovers)
+        {
+            var todo = rows.Where(r => r.Type == "video" && !r.NoCode && r.Code != "" && r.Cover is "find online" or "upgrade if bigger" && (r.AlreadyNamed || Ready(r))).ToList();
+            int k = 0;
+            foreach (var r in todo)
+            {
+                ct.ThrowIfCancellationRequested();
+                k++; progress($"Finding cover {k} of {todo.Count}: {r.Code}");
+                var best = Covers.Find(r.Code, r.Info ?? Sources.Lookup(r.Code, ""));
+                r.Found = best; r.CoverSearched = true;
+                if (r.Cover == "find online") r.Cover = best == null ? "none found online" : "found: " + best.Description;
+                else
+                {
+                    var sz = r.ExistingCover != null ? Covers.MeasureFile(r.ExistingCover) : null;
+                    bool bigger = best != null && sz != null && (long)sz.Value.Width * sz.Value.Height < best.Area;
+                    r.Cover = bigger ? $"replace with bigger: {best.Description}" : "has cover (none bigger online)";
+                    if (!bigger) r.Found = null;
+                }
+                if (r.AlreadyNamed) r.Apply = r.Found != null;   // nothing to do for it otherwise
+            }
+        }
         CheckClashes(rows);
         return rows;
     }
@@ -666,7 +768,7 @@ public static class Engine
         string Key(Row x)
         {
             var dir = opt.Flatten ? root : Path.GetDirectoryName(x.FullPath.TrimEnd('\\'));
-            return (dir + "|" + x.Code + "|" + x.Suffix).ToLowerInvariant();
+            return (dir + "|" + x.Code + "|" + x.Suffix + "|" + Aiarty(x)).ToLowerInvariant();   // an Aiarty upscale isn't a duplicate of the original
         }
         foreach (var g in vids.GroupBy(Key).Where(g => g.Count() > 1))
         {
@@ -805,9 +907,9 @@ public static class Engine
                 bool has = v.ExistingCover != null && File.Exists(v.ExistingCover);
                 if (has && !opt.UpgradeCovers) continue;
                 if (!has && !opt.DownloadCovers) continue;
-                progress("Finding cover for " + v.Code);
-                var info = v.Info ?? Sources.Lookup(v.Code, "");
-                var best = Covers.Find(v.Code, info);
+                if (v.CoverSearched && v.Found == null) { if (!has) Log("cover", "", "", "", "skipped: no cover found for " + v.Code); continue; }
+                if (!v.CoverSearched) progress("Finding cover for " + v.Code);   // only when the scan didn't (e.g. a row you completed by hand)
+                var best = v.CoverSearched ? v.Found : Covers.Find(v.Code, v.Info ?? Sources.Lookup(v.Code, ""));
                 // a disc's cover goes inside its folder, named like the folder, so the title stays together
                 var dest = v.IsDisc
                     ? Path.Combine(v.DonePath, Path.GetFileName(v.DonePath.TrimEnd('\\')) + best?.Ext)
