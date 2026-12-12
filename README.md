@@ -89,18 +89,22 @@ Notes:
 
 In **Settings...** → **Local AI model**, choose when it's used with **Use it**:
 - **For every unsure result** (default): asked whenever the search evidence for a date or name is weak or missing.
+- **For every title**: every title gets a web search and goes to the AI, even ones the shops already know.
+  - **Missing values:** the AI decides every date or name the shops didn't give, even when the search rules found a clear winner. Its answer still has to appear in the snippets.
+  - **Shop values:** the AI gives a second opinion. The Note column says `local AI agrees on date, Japanese name …`. If it read a different date or name in the snippets, the row is left unticked with `local AI read … - check`. Spelling variants of the same romanized name ("yuuki" / "yuki", "satou" / "satoh" / "sato") count as agreeing.
+  - **Speed:** slower, because every title needs a search (2 seconds apart) and an AI answer.
 - **When a search engine is rate-limiting**: used only while an engine answers "too many requests" or shows a robot check.
 - **Off**
 
 Then set up the connection:
 - **API style:** **Ollama**, or **OpenAI-compatible** for LM Studio, llama.cpp, vLLM and the like.
 - **Server address:** for example `http://localhost:11434` for Ollama, or `http://localhost:1234/v1` for LM Studio.
-- **Model:** for example `qwen2.5:7b`. Qwen models read Japanese well.
+- **Model:** `qwen3.5:9b` by default (6.1 GB, fits a 12–16 GB graphics card). Qwen models read Japanese well. Settings that still name the earlier default, `qwen2.5:7b`, move to it automatically. Its "thinking" step is switched off, since it only has to copy facts out of snippets.
 
 **Test connection** lists the models on your server and checks that the one you named is there.
 
 How it's used:
-- **Only as a last step,** for a date or name the search scorer couldn't settle (weak or missing evidence). Titles the shops know never reach it.
+- **Only as a last step,** for a date or name the search scorer couldn't settle (weak or missing evidence). Titles the shops know never reach it, unless you chose **For every title**.
 - **Rate limits:** an engine that rate-limits the app is skipped for 15 minutes, and the Note column says so. With the default mode, that's what switches the AI on, using the snippets from the engines that still answer. If every engine is limited there are no snippets, and the note says to try again later.
 - **AI server down:** if the server can't be reached, the app notes it once and skips the AI for the rest of that scan.
 - **It reads only the search snippets** the app already collected. It's told not to use outside knowledge.

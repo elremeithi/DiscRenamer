@@ -395,6 +395,8 @@ public static class Engine
                 if (!string.IsNullOrEmpty(jpKnown)) r.Japanese = jpKnown;
             }
             r.DirEn = enDir; r.DirJp = jpDir; r.DirName = dirName;
+            if (info.AiNote != "") r.Note += info.AiNote + "; ";
+            if (info.AiDisagrees) r.NeedsCheck = true;
             if (info.FromSearch) r.Note += $"web search ({info.SearchNote}); ";
             else if (Web.Offline) r.Note += "couldn't connect to the internet - a VPN, firewall or security app may be blocking DiscRenamer; ";
             else if (!info.Found && info.Snippets.Count == 0) r.Note += "not found online - check date/names; ";

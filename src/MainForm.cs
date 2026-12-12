@@ -397,8 +397,8 @@ public class MainForm : Form
         var ap = Lbl("Local AI model (optional)", true); ap.Margin = new Padding(3, S(14), 3, 3); Full(ap);
         Full(Lbl("A model you run yourself (Ollama, LM Studio, llama.cpp …). It reads only the search snippets, and its answers are used only if they appear in those snippets.", c: Color.DimGray));
         var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(400) };
-        mode.Items.AddRange(new object[] { "Off", "When a search engine is rate-limiting", "For every unsure result (default)" });
-        mode.SelectedIndex = Ai.Mode == "off" ? 0 : Ai.Mode == "ratelimited" ? 1 : 2;
+        mode.Items.AddRange(new object[] { "Off", "When a search engine is rate-limiting", "For every unsure result (default)", "For every title (fills and double-checks everything; slower)" });
+        mode.SelectedIndex = Ai.Mode switch { "off" => 0, "ratelimited" => 1, "always" => 3, _ => 2 };
         g.Controls.Add(Lbl("Use it")); g.Controls.Add(mode);
         var style = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
         style.Items.AddRange(new object[] { "Ollama", "OpenAI-compatible (LM Studio, llama.cpp, vLLM …)" });
@@ -418,13 +418,13 @@ public class MainForm : Form
         void OfferSetup()
         {
             var model = tM.Text.Trim();
-            if (!Ai.SafeModelName(model)) { MessageBox.Show(f, "Enter a model name first, e.g. qwen2.5:7b", "Local AI"); return; }
+            if (!Ai.SafeModelName(model)) { MessageBox.Show(f, "Enter a model name first, e.g. " + Ai.DefaultModel, "Local AI"); return; }
             var have = Ai.LocalModels();
             if (have != null && have.Any(n => n == model || n == model + ":latest"))
             { MessageBox.Show(f, $"Ollama is running and '{model}' is already installed. Press Test connection.", "Local AI"); return; }
             var what = new List<string>();
             if (!Ai.OllamaInstalled) what.Add("• Ollama, from ollama.com, installed with winget (about 1.8 GB download)");
-            what.Add($"• The model '{model}'" + (model == "qwen2.5:7b" ? " (about 4.7 GB)" : " (size depends on the model)"));
+            what.Add($"• The model '{model}'" + (model == Ai.DefaultModel ? " (about 6.1 GB)" : model == "qwen2.5:7b" ? " (about 4.7 GB)" :" (size depends on the model)"));
             var q = "Set up the local AI on this PC?\n\n" + string.Join("\n", what) +
                     (!Ai.OllamaInstalled ? "\n\nInstalling accepts Ollama's licence." : "") +
                     "\n\nA window shows the progress. When it says Done, press Test connection.";
@@ -466,7 +466,7 @@ public class MainForm : Form
         if (cS.Checked && !tS.Text.Contains("%s")) { MessageBox.Show(this, "The SearXNG address needs %s where the search words go."); return; }
         Sources.DmmApiId = t1.Text.Trim(); Sources.DmmAffiliateId = t2.Text.Trim();
         Sources.UseYahoo = cY.Checked; Sources.UseSearx = cS.Checked; Sources.UseBing = cB.Checked; Sources.SearxUrl = tS.Text.Trim();
-        Ai.Mode = mode.SelectedIndex == 0 ? "off" : mode.SelectedIndex == 2 ? "unsure" : "ratelimited"; Ai.Unreachable = false; Ai.Style = style.SelectedIndex == 1 ? "openai" : "ollama"; Ai.Url = tU.Text.Trim(); Ai.Model = tM.Text.Trim(); Ai.Key = tK.Text;
+        Ai.Mode = mode.SelectedIndex switch { 0 => "off", 1 => "ratelimited", 3 => "always", _ => "unsure" }; Ai.Unreachable = false; Ai.Style = style.SelectedIndex == 1 ? "openai" : "ollama"; Ai.Url = tU.Text.Trim(); Ai.Model = tM.Text.Trim(); Ai.Key = tK.Text;
         try { Program.SaveSettings(); Say("Settings saved."); } catch (Exception e) { Say("Could not save settings: " + e.Message); }
     }
 }

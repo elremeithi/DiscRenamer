@@ -19,11 +19,12 @@ static class Program
             if (d.RootElement.TryGetProperty("UseSearx", out var s)) Sources.UseSearx = s.GetBoolean();
             if (d.RootElement.TryGetProperty("UseBing", out var g)) Sources.UseBing = g.GetBoolean();
             if (d.RootElement.TryGetProperty("SearxUrl", out var u) && !string.IsNullOrWhiteSpace(u.GetString())) Sources.SearxUrl = u.GetString();
-            if (d.RootElement.TryGetProperty("AiMode", out var mo) && mo.GetString() is "off" or "ratelimited" or "unsure") Ai.Mode = mo.GetString();
+            if (d.RootElement.TryGetProperty("AiMode", out var mo) && mo.GetString() is "off" or "ratelimited" or "unsure" or "always") Ai.Mode = mo.GetString();
             else if (d.RootElement.TryGetProperty("AiEnabled", out var ae) && ae.GetBoolean()) Ai.Mode = "unsure";   // settings from the earlier version
             if (d.RootElement.TryGetProperty("AiStyle", out var ast) && ast.GetString() is "ollama" or "openai") Ai.Style = ast.GetString();
             if (d.RootElement.TryGetProperty("AiUrl", out var au) && !string.IsNullOrWhiteSpace(au.GetString())) Ai.Url = au.GetString();
-            if (d.RootElement.TryGetProperty("AiModel", out var am) && !string.IsNullOrWhiteSpace(am.GetString())) Ai.Model = am.GetString();
+            if (d.RootElement.TryGetProperty("AiModel", out var am) && !string.IsNullOrWhiteSpace(am.GetString()))
+                Ai.Model = am.GetString() == "qwen2.5:7b" ? Ai.DefaultModel : am.GetString();   // the earlier default moves up to the newer model
             if (d.RootElement.TryGetProperty("AiKey", out var ak)) Ai.Key = ak.GetString() ?? "";
         }
         catch { }
@@ -89,7 +90,7 @@ static class Program
                 var c = Covers.Find(a[1].ToUpperInvariant(), info);
                 if (c == null) { File.WriteAllText(a[2] + ".txt", "no cover found"); return 2; }
                 File.WriteAllBytes(a[2], c.Data);
-                File.WriteAllText(a[2] + ".txt", $"{c.Description}\r\ndate={info.Date} cast={string.Join(";", info.Cast.Select(x => x.Jp + "/" + x.En))} sources={string.Join(",", info.Sources)} {info.SearchNote}", new UTF8Encoding(true));
+                File.WriteAllText(a[2] + ".txt", $"{c.Description}\r\ndate={info.Date} cast={string.Join(";", info.Cast.Select(x => x.Jp + "/" + x.En))} sources={string.Join(",", info.Sources)} {info.SearchNote} {info.AiNote}", new UTF8Encoding(true));
                 return 0;
             }
         }

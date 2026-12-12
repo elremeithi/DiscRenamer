@@ -12,7 +12,9 @@ public class ReleaseInfo
     public bool Found;
     public bool FromSearch;                        // some values came from a web search: user must confirm
     public string SearchNote = "";
-    public string Date = "";                       // yyyyMMdd
+    public string AiNote = "";                     // "AI checks every title" mode: what the AI made of the shop values
+    public bool AiDisagrees;                       // the AI read a different date or name in the snippets: user must check
+    public string Date = "";                     // yyyyMMdd
     public string Title = "";
     public string Genre = "";
     public List<(string Jp, string En)> Cast = new();
@@ -134,7 +136,8 @@ public static class Sources
             bool missing = info.Date == "" || info.Cast.Count == 0 || info.Cast.Any(c => c.Jp == "" || c.En == "");
             if (missing || !Confirmed(info, jpHint, enHint)) { try { YahooAuctions(code, info); } catch { } }
             missing = info.Date == "" || info.Cast.Count == 0 || info.Cast.Any(c => c.Jp == "" || c.En == "");
-            if (missing || !Confirmed(info, jpHint, enHint)) SearchEngines(code, info, jpHint, enHint);
+            // "AI checks every title": search even confirmed titles, so the AI has snippets to read
+            if (missing || !Confirmed(info, jpHint, enHint) || (Ai.Mode == "always" && !Ai.Unreachable)) SearchEngines(code, info, jpHint, enHint);
         }
         catch { }
         lock (Cache) Cache[code] = info;
@@ -152,6 +155,9 @@ public static class Sources
         var pa = a.Split(' ', StringSplitOptions.RemoveEmptyEntries); var pb = b.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return pa.Length == 2 && pb.Length == 2 && pa[0] == pb[1] && pa[1] == pb[0];
     }
+
+    /// <summary>Romanization without long-vowel spellings, so "yuuki" = "yuki" and "satou"/"satoh" = "sato".</summary>
+    static string Romaji(string s) => Regex.Replace(Regex.Replace((s ?? "").ToLowerInvariant(), "ou|oo|oh(?![aeiouy])", "o"), "([aiue])\\1", "$1");
 
     /// <summary>Every separate source that backs this Japanese and this English name for the release.</summary>
     public static (HashSet<string> Jp, HashSet<string> En) NameSupport(ReleaseInfo info, string jp, string en, string jpHint, string enHint, Dictionary<string, string> names)
@@ -378,20 +384,28 @@ public static class Sources
         }
 
         // optional local AI: only for fields the rules are unsure about, and only answers found in the snippets are used
+        // in "always" mode the AI decides every missing field (its answer still has to be in the snippets) and
+        // double-checks the values the shops gave
+        bool always = Ai.Mode == "always";
         static bool Weak(string desc) => desc == "" || desc.StartsWith("weak");
-        bool aiDate = info.Date == "" && Weak(pd.Desc);
-        bool aiJp = (info.Cast.Count == 0 || info.Cast[0].Jp == "") && Weak(pj.Desc);
-        bool aiEn = (info.Cast.Count == 0 || info.Cast[0].En == "") && Weak(pe.Desc);
+        bool aiDate = info.Date == "" && (always || Weak(pd.Desc));
+        bool aiJp = (info.Cast.Count == 0 || info.Cast[0].Jp == "") && (always || Weak(pj.Desc));
+        bool aiEn = (info.Cast.Count == 0 || info.Cast[0].En == "") && (always || Weak(pe.Desc));
         // engines that are rate-limiting us were skipped, so the evidence is thinner than usual
         var limitedHosts = engines.Where(IsLimited).Select(u => new Uri(u).Host).Distinct().ToList();
         if (limitedHosts.Count > 0)
             notes.Add(string.Join(", ", limitedHosts) + " is rate-limiting, paused for 15 min" + (evidence.Length == 0 ? " - no search results, try again later" : ""));
-        bool useAi = Ai.Mode == "unsure" || (Ai.Mode == "ratelimited" && limitedHosts.Count > 0);
-        if (useAi && evidence.Length > 0 && (aiDate || aiJp || aiEn))
+        bool useAi = always || Ai.Mode == "unsure" || (Ai.Mode == "ratelimited" && limitedHosts.Count > 0);
+        if (always && evidence.Length == 0 && !(aiDate || aiJp || aiEn)) info.AiNote = "local AI: no search snippets to check against";
+        if (useAi && evidence.Length > 0 && (aiDate || aiJp || aiEn || always))
         {
             var ev = evidence.ToString();
             var a = Ai.Ask(code, ev);
-            if (a == null) notes.Add(Ai.Unreachable ? "local AI server not reachable - skipped for this scan" : "local AI did not answer");
+            if (a == null)
+            {
+                var why = Ai.Unreachable ? "local AI server not reachable - skipped for this scan" : "local AI did not answer";
+                if (aiDate || aiJp || aiEn) notes.Add(why); else info.AiNote = why;
+            }
             else
             {
                 var rejected = new List<string>();
@@ -415,6 +429,25 @@ public static class Sources
                     if (Ai.EnglishInEvidence(a.English, ev) && !Junk(a.English)) pe = Use(a.English, pe); else rejected.Add(a.English);
                 }
                 if (rejected.Count > 0) notes.Add("local AI suggested " + string.Join(", ", rejected) + " but it is not in the snippets - ignored");
+                if (always)
+                {
+                    // second opinion on what the shops gave; only answers found in the snippets count
+                    var agrees = new List<string>(); var differs = new List<string>();
+                    var aDate = a.Date.Replace("-", "");
+                    if (info.Date != "" && aDate != "" && Ai.DateInEvidence(a.Date, ev))
+                    { if (aDate == info.Date) agrees.Add("date"); else differs.Add($"date {aDate} (shops: {info.Date})"); }
+                    var shopJp = info.Cast.Where(c => c.Jp != "").ToList();
+                    if (shopJp.Count > 0 && a.Japanese != "" && Ai.JapaneseInEvidence(a.Japanese, ev) && Regex.IsMatch(a.Japanese, "^[" + Kana + @"・\s]+$"))
+                    { if (shopJp.Any(c => c.Jp == a.Japanese)) agrees.Add("Japanese name"); else differs.Add($"{a.Japanese} (shops: {string.Join(" ", shopJp.Select(c => c.Jp))})"); }
+                    var shopEn = info.Cast.Where(c => c.En != "").ToList();
+                    if (shopEn.Count > 0 && a.English != "" && Ai.EnglishInEvidence(a.English, ev) && !Junk(a.English))
+                    { if (shopEn.Any(c => SameEnglish(Romaji(c.En), Romaji(a.English)))) agrees.Add("English name"); else differs.Add($"{a.English} (shops: {string.Join(", ", shopEn.Select(c => c.En))})"); }
+                    var parts = new List<string>();
+                    if (agrees.Count > 0) parts.Add("agrees on " + string.Join(", ", agrees));
+                    if (differs.Count > 0) { parts.Add("read " + string.Join(", ", differs) + " - check"); info.AiDisagrees = true; }
+                    if (parts.Count > 0) info.AiNote = "local AI " + string.Join("; ", parts);
+                    else if (info.Date != "" || info.Cast.Count > 0) info.AiNote = "local AI found nothing in the snippets to compare";
+                }
                 if (pd.Desc.Contains("local AI") || pj.Desc.Contains("local AI") || pe.Desc.Contains("local AI")) info.Sources.Add("local AI");
             }
         }
