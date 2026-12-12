@@ -277,7 +277,7 @@ public class MainForm : Form
                 foreach (DataGridViewRow o in grid.Rows)
                 {
                     var x = (Row)o.Tag;
-                    if (x == r.CoverRow || (x.Type == "extra" && x.Video == r)) { x.Apply = r.Apply; SetCell(o, "Apply", r.Apply); }
+                    if (x == r.CoverRow || (x.Type is "extra" or "pictures" && x.Video == r)) { x.Apply = r.Apply; SetCell(o, "Apply", r.Apply); }
                 }
                 return;
             }
@@ -314,7 +314,7 @@ public class MainForm : Form
             foreach (DataGridViewRow o in grid.Rows)
             {
                 var x = (Row)o.Tag;
-                if (x.Type != "extra") continue;
+                if (x.Type != "extra" && !(x.Type == "pictures" && x.Video != null)) continue;
                 Engine.Refresh(x); SetCell(o, "NewName", x.NewName);
             }
         }

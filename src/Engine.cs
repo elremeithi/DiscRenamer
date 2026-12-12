@@ -331,10 +331,26 @@ public static class Engine
     }
 
     public static bool Ready(Row r) =>
-        Regex.IsMatch(r.Date ?? "", @"^\d{8}$") && r.Code != "" && r.Japanese != "" && r.English != "" && r.Res != "";
+        Regex.IsMatch(r.Date ?? "", @"^\d{8}$") && r.Code != "" && r.Japanese != "" && r.English != "" && (r.Res != "" || r.Type == "pictures");
+
+    /// <summary>
+    /// The folder a picture-only release goes into ("20110120 ENFD-5393 - names"): next to the main picture, or in
+    /// the top folder when merging.
+    /// </summary>
+    public static string PictureFolder(Row r, string root, Options opt)
+    {
+        var lead = r.Video ?? r;
+        return Path.Combine(opt.Flatten ? root.TrimEnd('\\') : Path.GetDirectoryName(lead.FullPath), NewBase(lead));
+    }
 
     public static void Refresh(Row r)
     {
+        if (r.Type == "pictures")
+        {
+            // the main picture is named like its folder, the others _1, _2 …
+            r.NewName = r.Video == null ? NewBase(r) + r.Ext : NewBase(r.Video) + "_" + r.ExtraIndex + r.Ext;
+            return;
+        }
         if (r.Type == "extra")
         {
             var vb = r.Video.AlreadyNamed ? Path.GetFileNameWithoutExtension(r.Video.OldName) : NewBase(r.Video);
@@ -521,6 +537,55 @@ public static class Engine
                     Video = v, ExtraIndex = next++, Note = "extra picture for " + v.OldName });
         }
 
+        // pictures of a release that has no video here (a cover, screenshots …): the release is looked up and named
+        // like a title, and at Apply its pictures go into a new folder of that name. The biggest picture is the main
+        // one (named like the folder), the others get _1, _2 …
+        var usedPics = new HashSet<string>(rows.Where(x => x.Type is "cover" or "extra").Select(x => x.FullPath), StringComparer.OrdinalIgnoreCase);
+        foreach (var v in rows.Where(x => x.ExistingCover != null)) usedPics.Add(v.ExistingCover);
+        var lone = new Dictionary<string, List<FileInfo>>();
+        foreach (var im in images.OrderBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (usedPics.Contains(im.FullName) || InDisc(im.FullName) || DoneName.IsMatch(im.Name) || DoneName.IsMatch(im.Directory.Name)) continue;
+            var c = GetCode(Path.GetFileNameWithoutExtension(im.Name));
+            var code = c != null && !c.Value.Guess ? c.Value.Code : null;
+            if (code == null && im.Directory.Name.Equals("screenshots", StringComparison.OrdinalIgnoreCase) && im.Directory.Parent != null)
+                code = GetCode(im.Directory.Parent.Name)?.Code;
+            if (code == null || rows.Any(x => x.Type == "video" && x.Code == code)) continue;
+            if (!lone.TryGetValue(code, out var list)) lone[code] = list = new List<FileInfo>();
+            list.Add(im);
+        }
+        foreach (var (code, pics) in lone)
+        {
+            ct.ThrowIfCancellationRequested();
+            progress("Looking up pictures of " + code);
+            long Area(FileInfo f) { var s = Covers.MeasureFile(f.FullName); return s == null ? 0 : (long)s.Value.Width * s.Value.Height; }
+            var ordered = pics.OrderByDescending(Area).ThenBy(f => f.Length > 0 ? -f.Length : 0).ToList();
+            var first = ordered[0];
+            var jpHint = JpFromName(first.Name); var enHint = EnFromName(Path.GetFileNameWithoutExtension(first.Name), code);
+            var info = Sources.Lookup(code, jpHint, enHint);
+            var lead = new Row { Type = "pictures", Folder = Rel(first), OldName = first.Name, FullPath = first.FullName, Ext = first.Extension, Code = code,
+                Date = info.Date, Genre = info.Genre, Sources = string.Join(", ", info.Sources.Distinct()), Info = info, JpHint = jpHint, EnHint = enHint };
+            var cast = info.Cast.Where(x => x.Jp != "" || x.En != "").ToList();
+            if (cast.Count > 0)
+            {
+                lead.Japanese = string.Join(" ", cast.Select(x => x.Jp).Where(x => x != ""));
+                var en = cast.Select(x => x.Jp != "" && names.TryGetValue(x.Jp, out var n) ? n : x.En).ToList();
+                if (en.All(e => e != "")) lead.English = string.Join(" ", en);
+            }
+            if (lead.Japanese == "" && jpHint != "") lead.Japanese = jpHint;
+            if (lead.English == "" && lead.Japanese != "" && names.TryGetValue(lead.Japanese, out var known)) lead.English = known;
+            if (lead.English == "" && enHint != "") lead.English = enHint;
+            lead.Note = $"no video of {code} here: its {pics.Count} picture(s) go into a new folder named like the release; ";
+            if (info.FromSearch) lead.Note += $"web search ({info.SearchNote}); ";
+            Verify(lead, learned);
+            rows.Add(lead);
+            int k = 1;
+            foreach (var im in ordered.Skip(1))
+                rows.Add(new Row { Type = "pictures", Folder = Rel(im), OldName = im.Name, FullPath = im.FullName, Ext = im.Extension, Code = code,
+                    Date = lead.Date, English = lead.English, Japanese = lead.Japanese, Genre = lead.Genre, Video = lead, ExtraIndex = k++,
+                    Note = "picture of " + code + ", goes with " + first.Name });
+        }
+
         foreach (var r in rows)
         {
             Refresh(r);
@@ -536,7 +601,7 @@ public static class Engine
             // sources, is shown yellow so it gets a look. Rows still missing a date, name or resolution are skipped at Apply.
             else if (!r.NoCode) { r.Unsure = !(Ready(r) && r.Verified && !r.NeedsCheck); r.Apply = true; }
         }
-        foreach (var r in rows.Where(x => x.Type is "cover" or "extra" && x.Video != null)) r.Unsure = r.Video.Unsure;
+        foreach (var r in rows.Where(x => x.Type is "cover" or "extra" or "pictures" && x.Video != null)) r.Unsure = r.Video.Unsure;
         CheckClashes(rows);
         return rows;
     }
@@ -623,6 +688,16 @@ public static class Engine
         {
             bool insideDisc = r.Video?.IsDisc == true;
             var dir = opt.Flatten && !insideDisc ? root : Path.GetDirectoryName(r.FullPath);
+            if (r.Type == "pictures")
+            {
+                // pictures of a release with no video: into a folder named like the release
+                dir = PictureFolder(r, root, opt);
+                if (!Directory.Exists(dir))
+                {
+                    try { Directory.CreateDirectory(dir); Log("mkdir", "", dir, "", "ok"); }
+                    catch (Exception e) { Log("mkdir", "", dir, "", "error: " + e.Message); continue; }
+                }
+            }
             var dest = Path.Combine(dir, r.NewName);
             progress("Renaming " + r.OldName);
             // an extra picture follows its video: if the video could not be renamed, leave the picture alone too
@@ -688,8 +763,14 @@ public static class Engine
         if (opt.Flatten)
         {
             progress("Moving remaining files to the top folder");
-            // DVD/Blu-ray folders are moved up whole; nothing inside them is moved, deleted or flattened
+            // DVD/Blu-ray folders are moved up whole; nothing inside them is moved, deleted or flattened.
+            // So are the folders of picture-only releases ("20110120 ENFD-5393 - names", no video inside).
             var discNow = FindDiscFolders(root);
+            foreach (var d in new DirectoryInfo(root).EnumerateDirectories("*", SearchOption.AllDirectories))
+                if (DoneName.IsMatch(d.Name) && !discNow.Any(x => d.FullName.StartsWith(x, StringComparison.OrdinalIgnoreCase))
+                    && !d.EnumerateFiles("*", SearchOption.AllDirectories).Any(f => VideoExt.Contains(f.Extension.ToLowerInvariant())))
+                    discNow.Add(d.FullName.TrimEnd('\\'));
+            discNow = discNow.Where(t => !discNow.Any(o => t.StartsWith(o + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
             for (int k = 0; k < discNow.Count; k++)
             {
                 var d = discNow[k];
@@ -797,6 +878,9 @@ public static class Engine
                         Directory.Move(to, from); n++; break;
                     case "cover": File.Delete(to); n++; break;
                     case "rmdir": Directory.CreateDirectory(from); break;
+                    case "mkdir":   // a folder made for a picture-only release: removed again once it's empty
+                        if (Directory.Exists(to) && !Directory.EnumerateFileSystemEntries(to).Any()) { Directory.Delete(to); n++; }
+                        break;
                 }
             }
             catch { fail++; }

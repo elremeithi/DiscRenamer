@@ -29,6 +29,11 @@ Double-click `app\DiscRenamer.exe`. You need the .NET 8 Desktop Runtime, which i
 
 Files that are already renamed but have no cover get a cover search too.
 
+**Pictures without a video:** covers or screenshots whose release code has no video in the folder (e.g. `ENFD-5393.jpg`, `ENFD-5393s.jpg`) are looked up like any title.
+- **Where they go:** at Apply they move into a new folder named like the release, `20120720 ENFD-5393 - aya takigawa 滝川綾\`. The folder is created next to the pictures, or in the top folder when merging.
+- **Their names:** the biggest picture is named like the folder; the others get `_1`, `_2` … (there's no resolution in these names, since there's no video).
+- **Later merges:** these folders are kept whole, like DVD folders. Undo moves the pictures back and removes the folder.
+
 ## Where it looks, in order
 
 | # | Source | What it provides |
