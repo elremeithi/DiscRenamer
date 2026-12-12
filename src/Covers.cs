@@ -73,7 +73,8 @@ public static class Covers
             if (b == null) continue;
             var s = Measure(b);
             if (s == null) continue;
-            var c = new CoverResult { Data = b, Width = s.Value.Width, Height = s.Value.Height, Description = $"front only {s.Value.Width}x{s.Value.Height} ({sg.From})" };
+            var what = s.Value.Width >= s.Value.Height * 1.25 ? "full jacket" : "front only";   // i-one's "jacket.jpg" is the whole jacket
+            var c = new CoverResult { Data = b, Width = s.Value.Width, Height = s.Value.Height, Description = $"{what} {s.Value.Width}x{s.Value.Height} ({sg.From})" };
             if (single == null || c.Area > single.Area) single = c;
         }
 

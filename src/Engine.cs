@@ -13,6 +13,7 @@ public class Row
     public string NewName = "", Cover = "", Genre = "", Sources = "", Note = "";
     public bool CodeGuessed, AlreadyNamed, NoCode, NeedsCheck;
     public bool Unsure;                 // not fully confirmed: ticked anyway, but shown yellow so it gets a look
+    public bool Flag;                   // a release you don't keep: " AGm" is added to the name so you can find and delete it
     public string Dup = "";             // a smaller copy of a title another file already has: "dup720", "dup1080-2" …
     public bool IsDisc;                 // a DVD/Blu-ray folder: the folder is renamed, its files are not
     public bool Verified, Learned;      // names + date backed by 2+ sources / a name learned from another title
@@ -31,6 +32,7 @@ public class Options
     public bool DownloadCovers = true;
     public bool UpgradeCovers;
     public bool Flatten;
+    public bool PictureFolders = true;   // pictures of a release with no video: renamed and moved into a folder of their own
 }
 
 public static class Engine
@@ -83,6 +85,46 @@ public static class Engine
             return (pre + "-" + num, true);
         }
         return null;
+    }
+
+    // ---------------------------------------------------------------- releases marked for deletion (AGm)
+
+    /// <summary>Labels (code prefixes) whose files only get " AGm" added to their name; set in Settings.</summary>
+    public static HashSet<string> FlagLabels = new(StringComparer.OrdinalIgnoreCase) { "ICDV" };
+    public const string FlagMark = "AGm";
+
+    public static bool FlaggedLabel(string code) => !string.IsNullOrEmpty(code) && FlagLabels.Contains(code.Split('-')[0]);
+
+    /// <summary>A release a shop lists as junior idol, or that two or more websites describe that way next to its code.</summary>
+    static bool FlaggedInfo(ReleaseInfo info)
+    {
+        const string rx = @"ジュニアアイドル|(?i:junior[ -]?idol)";
+        if (Regex.IsMatch(info.Genre + " " + info.Title, rx)) return true;
+        return info.Snippets.Where(s => Regex.IsMatch(s.Item2, rx)).Select(s => s.Item1).Distinct().Count() >= 2;
+    }
+
+    static bool HasMark(string name) => Regex.IsMatch(Path.GetFileNameWithoutExtension(name), @"\s" + FlagMark + "$");
+
+    /// <summary>Only " AGm" is added: nothing is looked up, no cover is downloaded, the rest of the name stays.</summary>
+    static void MarkFlag(Row r, string code, string why)
+    {
+        r.Flag = true; r.Code = code ?? "";
+        r.Date = r.English = r.Japanese = r.Genre = r.Sources = ""; r.Info = null; r.CoverRow = null;
+        r.AlreadyNamed = HasMark(r.OldName);
+        r.Note = r.AlreadyNamed ? $"already marked {FlagMark}" : $"{why}: '{FlagMark}' is added to the name so you can find and delete it; ";
+    }
+
+    /// <summary>
+    /// The release code of a picture. Besides the usual "ENFD-5393", DMM's own picture names count as certain:
+    /// "enfd5393pl" (full jacket), "enfd5393ps" (front), "1enfd5393jp-3" (sample image).
+    /// </summary>
+    static string PicCode(string fileName)
+    {
+        var b = Path.GetFileNameWithoutExtension(fileName);
+        var c = GetCode(b);
+        if (c == null) return null;
+        if (!c.Value.Guess) return c.Value.Code;
+        return Regex.IsMatch(b.ToLowerInvariant(), @"^\d{0,3}[a-z]{2,6}\d{3,5}(pl|ps|jp-\d+)?$") ? c.Value.Code : null;
     }
 
     static string Suffix(FileInfo f)
@@ -331,7 +373,7 @@ public static class Engine
     }
 
     public static bool Ready(Row r) =>
-        r.Type == "reorder" ||
+        r.Type == "reorder" || r.Flag ||
         Regex.IsMatch(r.Date ?? "", @"^\d{8}$") && r.Code != "" && r.Japanese != "" && r.English != "" && (r.Res != "" || r.Type == "pictures");
 
     /// <summary>
@@ -346,6 +388,14 @@ public static class Engine
 
     public static void Refresh(Row r)
     {
+        if (r.Flag)
+        {
+            // the name stays as it is, with " AGm" at the end (before the extension; a disc folder has none)
+            r.NewName = r.AlreadyNamed ? r.OldName
+                : r.IsDisc ? r.OldName + " " + FlagMark
+                : Path.GetFileNameWithoutExtension(r.OldName) + " " + FlagMark + Path.GetExtension(r.OldName);
+            return;
+        }
         if (r.Type == "pictures")
         {
             // the main picture is named like its folder, the others _1, _2 …
@@ -391,6 +441,9 @@ public static class Engine
             var r = new Row { Type = "video", IsDisc = v.IsDisc, Folder = RelDir(v.Dir), OldName = v.Name, FullPath = v.Full, Ext = v.Ext };
             rows.Add(r);
             var done = DoneName.Match(v.Name);
+            // a label on your AGm list: only marked, never looked up
+            var fcode = done.Success ? done.Groups[1].Value : (GetCode(v.Base) ?? GetCode(v.DirName))?.Code;
+            if (FlaggedLabel(fcode)) { MarkFlag(r, fcode, $"{fcode.Split('-')[0]} is on your {FlagMark} list"); continue; }
             if (done.Success)
             {
                 r.AlreadyNamed = true; r.Code = done.Groups[1].Value; r.NewName = v.Name;
@@ -413,6 +466,7 @@ public static class Engine
             var enHint = EnFromName(v.Base, r.Code);
             // the names in the file name count as one source; the lookup searches until a second source agrees
             var info = Sources.Lookup(r.Code, jpHint, enHint);
+            if (FlaggedInfo(info)) { MarkFlag(r, r.Code, "listed as junior idol"); continue; }
             r.Info = info;
             r.JpHint = jpHint; r.EnHint = enHint;
             r.Date = info.Date; r.Genre = info.Genre; r.Sources = string.Join(", ", info.Sources.Distinct());
@@ -455,10 +509,23 @@ public static class Engine
 
         // learn from the whole scan: a Japanese name seen with an English name on one title fills the
         // other titles that only got one half (e.g. 寺田安裕香 <-> ayuka terada)
+        // pictures of a marked release are only marked too, and kept out of the cover / extra / folder handling below
+        var flagged = new HashSet<string>(rows.Where(x => x.Flag).Select(x => x.Code), StringComparer.OrdinalIgnoreCase);
+        foreach (var im in images.ToList())
+        {
+            var pc = PicCode(im.Name) ?? GetCode(Path.GetFileNameWithoutExtension(im.Name))?.Code;
+            if (pc == null || !(FlaggedLabel(pc) || flagged.Contains(pc))) continue;
+            images.Remove(im);
+            if (InDisc(im.FullName)) continue;   // inside a marked disc folder: the folder's name carries the mark
+            var fr = new Row { Type = "picture", Folder = Rel(im), OldName = im.Name, FullPath = im.FullName, Ext = im.Extension };
+            MarkFlag(fr, pc, FlaggedLabel(pc) ? $"{pc.Split('-')[0]} is on your {FlagMark} list" : "picture of a marked release");
+            rows.Add(fr);
+        }
+
         var learned = new Dictionary<string, string>(names);
-        foreach (var x in rows.Where(x => x.Type == "video" && x.Japanese != "" && x.English != "" && !x.Japanese.Contains(' ') && !x.Note.Contains("taken from")))
+        foreach (var x in rows.Where(x => x.Type == "video" && !x.Flag && x.Japanese != "" && x.English != "" && !x.Japanese.Contains(' ') && !x.Note.Contains("taken from")))
             if (!learned.ContainsKey(x.Japanese)) learned[x.Japanese] = x.English;
-        foreach (var x in rows.Where(x => x.Type == "video" && !x.AlreadyNamed && !x.NoCode))
+        foreach (var x in rows.Where(x => x.Type == "video" && !x.AlreadyNamed && !x.NoCode && !x.Flag))
         {
             if (x.English == "" && x.Japanese != "" && learned.TryGetValue(x.Japanese, out var en)) { x.English = en; x.Note += "English name learned from another title in this scan; "; x.Learned = true; }
             if (x.Japanese == "" && x.English != "")
@@ -481,19 +548,19 @@ public static class Engine
         // cover images that belong to a video
         // the DVD cover is the main picture: full jacket or front cover first, never a screenshot sheet
         // (only pictures named after a release are looked at, so big screenshot folders cost nothing)
-        int CoverOrder(FileInfo im) => GetCode(Path.GetFileNameWithoutExtension(im.Name)) is { Guess: false } ? (int)Covers.KindOf(im.FullName) : 9;
+        int CoverOrder(FileInfo im) => PicCode(im.Name) != null ? (int)Covers.KindOf(im.FullName) : 9;
         foreach (var im in images.OrderBy(CoverOrder).ThenBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
         {
             if (DoneName.IsMatch(im.Name)) continue;
             var rel = Rel(im);
             if (Regex.IsMatch(im.Name, @"\.s\.|screenshot|^\d+\.|-\d{2}\.|capture", RegexOptions.IgnoreCase) || rel.Contains("screenshots", StringComparison.OrdinalIgnoreCase)) continue;
-            var c = GetCode(Path.GetFileNameWithoutExtension(im.Name));
-            if (c == null || c.Value.Guess) continue;
+            var pc = PicCode(im.Name);
+            if (pc == null) continue;
             if (Covers.KindOf(im.FullName) == Covers.Kind.Screenshots) continue;   // goes with the extra pictures instead
-            var vids = rows.Where(x => x.Type == "video" && x.Code == c.Value.Code && !x.AlreadyNamed).ToList();
+            var vids = rows.Where(x => x.Type == "video" && x.Code == pc && !x.AlreadyNamed).ToList();
             var main = vids.Where(x => x.Suffix == "" && x.Dup == "").OrderBy(x => x.Folder == rel ? 0 : 1).Concat(vids).FirstOrDefault();
             if (main == null || main.CoverRow != null) continue;   // photo sets, extra images: left alone
-            var r = new Row { Type = "cover", Folder = rel, OldName = im.Name, FullPath = im.FullName, Ext = im.Extension, Code = c.Value.Code,
+            var r = new Row { Type = "cover", Folder = rel, OldName = im.Name, FullPath = im.FullName, Ext = im.Extension, Code = pc,
                 Date = main.Date, English = main.English, Japanese = main.Japanese, Res = main.Res, Suffix = main.Suffix, Genre = main.Genre,
                 Video = main, Note = "cover for " + main.OldName };
             main.CoverRow = r; main.ExistingCover = im.FullName;
@@ -550,11 +617,10 @@ public static class Engine
         var usedPics = new HashSet<string>(rows.Where(x => x.Type is "cover" or "extra").Select(x => x.FullPath), StringComparer.OrdinalIgnoreCase);
         foreach (var v in rows.Where(x => x.ExistingCover != null)) usedPics.Add(v.ExistingCover);
         var lone = new Dictionary<string, List<FileInfo>>();
-        foreach (var im in images.OrderBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
+        if (opt.PictureFolders) foreach (var im in images.OrderBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
         {
             if (usedPics.Contains(im.FullName) || InDisc(im.FullName) || DoneName.IsMatch(im.Name) || DoneName.IsMatch(im.Directory.Name)) continue;
-            var c = GetCode(Path.GetFileNameWithoutExtension(im.Name));
-            var code = c != null && !c.Value.Guess ? c.Value.Code : null;
+            var code = PicCode(im.Name);
             if (code == null && im.Directory.Name.Equals("screenshots", StringComparison.OrdinalIgnoreCase) && im.Directory.Parent != null)
                 code = GetCode(im.Directory.Parent.Name)?.Code;
             if (code == null || rows.Any(x => x.Type == "video" && x.Code == code)) continue;
@@ -571,6 +637,16 @@ public static class Engine
             var first = ordered[0];
             var jpHint = JpFromName(first.Name); var enHint = EnFromName(Path.GetFileNameWithoutExtension(first.Name), code);
             var info = Sources.Lookup(code, jpHint, enHint);
+            if (FlaggedInfo(info))
+            {
+                foreach (var im in pics)
+                {
+                    var fr = new Row { Type = "picture", Folder = Rel(im), OldName = im.Name, FullPath = im.FullName, Ext = im.Extension };
+                    MarkFlag(fr, code, "listed as junior idol");
+                    rows.Add(fr);
+                }
+                continue;
+            }
             var lead = new Row { Type = "pictures", Folder = Rel(first), OldName = first.Name, FullPath = first.FullName, Ext = first.Extension, Code = code,
                 Date = info.Date, Genre = info.Genre, Sources = string.Join(", ", info.Sources.Distinct()), Info = info, JpHint = jpHint, EnHint = enHint };
             var cast = info.Cast.Where(x => x.Jp != "" || x.En != "").ToList();
@@ -623,6 +699,7 @@ public static class Engine
         foreach (var r in rows)
         {
             if (r.Type == "reorder") { r.Apply = true; continue; }
+            if (r.Flag) { Refresh(r); r.Apply = !r.AlreadyNamed; r.Cover = "none"; continue; }
             Refresh(r);
             if (r.Type == "video" && !r.NoCode)
             {
@@ -648,7 +725,7 @@ public static class Engine
     /// </summary>
     static void MarkDuplicates(string root, List<Row> rows, Options opt)
     {
-        var vids = rows.Where(x => x.Type == "video" && !x.NoCode && x.Code != "").ToList();
+        var vids = rows.Where(x => x.Type == "video" && !x.NoCode && !x.Flag && x.Code != "").ToList();
         // the same title: same release code and suffix (sample / special …), whatever the resolution
         string Key(Row x)
         {
@@ -787,7 +864,7 @@ public static class Engine
 
         if (opt.DownloadCovers || opt.UpgradeCovers)
         {
-            foreach (var v in rows.Where(x => x.Type == "video" && x.DonePath != null && x.Code != ""))
+            foreach (var v in rows.Where(x => x.Type == "video" && !x.Flag && x.DonePath != null && x.Code != ""))
             {
                 bool has = v.ExistingCover != null && File.Exists(v.ExistingCover);
                 if (has && !opt.UpgradeCovers) continue;
@@ -879,7 +956,7 @@ public static class Engine
         File.WriteAllText(logFile, sb.ToString(), new UTF8Encoding(true));
 
         var cat = Path.Combine(root, "_catalog.csv");
-        var newRows = rows.Where(x => x.Type == "video" && x.DonePath != null && !x.AlreadyNamed).ToList();
+        var newRows = rows.Where(x => x.Type == "video" && !x.Flag && x.DonePath != null && !x.AlreadyNamed).ToList();
         if (newRows.Count > 0)
         {
             var c = new StringBuilder();

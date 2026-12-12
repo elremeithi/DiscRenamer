@@ -36,7 +36,7 @@ Files that are already renamed but have no cover get a cover search too.
 - **Pictures renamed earlier:** a scan also checks pictures that are already named (`… 480p.jpg`, `… 480p_1.jpg` …). If a screenshot sheet has the main name and the cover is one of the numbered ones, they swap names so the cover is first; other pictures move up or down to make room. These rows show as `reorder`. Sets already in order are left alone, and undo swaps them back.
 - **Downloaded covers:** when a shop has the front and back as two files, they're joined into one jacket, back on the left and front on the right, like the ready-made jackets.
 
-**Pictures without a video:** covers or screenshots whose release code has no video in the folder (e.g. `ENFD-5393.jpg`, `ENFD-5393s.jpg`) are looked up like any title.
+**Pictures without a video:** covers or screenshots whose release code has no video in the folder (e.g. `ENFD-5393.jpg`, `ENFD-5393s.jpg`, or DMM's own `enfd5393pl.jpg`) are looked up like any title. Switch this off on the main window with **Pictures without a video: rename and move into a folder of their own** (on by default), or `--no-picture-folders` on the command line.
 - **Where they go:** at Apply they move into a new folder named like the release, `20120720 ENFD-5393 - aya takigawa 滝川綾\`. The folder is created next to the pictures, or in the top folder when merging.
 - **Their names:** the DVD cover is named like the folder; the others get `_1`, `_2` … in the order below (there's no resolution in these names, since there's no video).
 - **Later merges:** these folders are kept whole, like DVD folders. Undo moves the pictures back and removes the folder.
@@ -140,6 +140,13 @@ The snippets are sent to whatever server address you enter. With a local address
   - **DVD ISOs:** the resolution is read straight from the image (NTSC → 480p, PAL → 576p), without mounting it.
   - **Blu-ray ISOs:** these can't be read that way, so their row asks you for the resolution.
 
+## Releases you don't keep (AGm)
+
+- **What happens:** files of the labels listed in **Settings... → Releases you don't keep** (ICDV to start with) only get ` AGm` added at the end of their name, e.g. `ICDV-99999 AGm.mp4`. Search for `AGm` to find and delete them.
+- **Nothing else is done:** nothing is looked up or downloaded for them, no cover, no picture folder. Their pictures are marked the same way, and a disc folder gets the mark on the folder name.
+- **Also marked:** releases a shop lists as junior idol, or that two or more websites describe that way next to the code.
+- **In the table:** these rows are pink. Files already ending in ` AGm` are left alone, and undo removes the mark.
+
 ## Logs and undo
 
 - Every Apply writes `_renamer-log-<date-time>.csv` in the folder you scanned.
@@ -149,7 +156,7 @@ The snippets are sent to whatever server address you enter. With a local address
 ## Command line (no window)
 
     DiscRenamer.exe --preview "<folder>" "<report.csv>"     scan only, writes what would happen
-    DiscRenamer.exe --apply   "<folder>" "<report.txt>" [--flatten] [--upgrade] [--no-covers]
+    DiscRenamer.exe --apply   "<folder>" "<report.txt>" [--flatten] [--upgrade] [--no-covers] [--no-picture-folders]
     DiscRenamer.exe --undo    "<log.csv>" "<report.txt>"
     DiscRenamer.exe --cover   CODE "<out.jpg>"              save the best cover for one code
 
