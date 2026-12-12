@@ -79,6 +79,7 @@ Notes:
   - An English name and a Japanese name side by side (`OME-247 Ayuka Terada 寺田安裕香`): 2 points, which also links the two halves of the name.
   - English labels such as `Release Date`: 1 point. Video sites often use this label for their upload date.
   - The highest score wins unless a rival ties it. The Note column says whether the evidence was **strong** or **weak**.
+- **Other spellings are kept:** when a shop, a website, the local AI, the old file name or its folder spells the same English name another way ("yuuki mita" for "yuki mita", "satou" for "sato"), the new name keeps both: `20251210 LCDV-41389 - yuki mita (yuuki mita) 三田悠貴 1080p.mp4`. Nothing that was known is lost, and the file can be found by either spelling. This is done for single-performer titles only.
 - **Filters:** label, shop and genre words (アイドルワン, グラビア, "hd", "mp4" …) are never taken as names.
 - **Learning within a scan:** if one title pairs 寺田安裕香 with "ayuka terada", other titles that only found one half get the other filled in.
 - **Learning across scans:** names you apply are saved in `names.csv` and used next time.

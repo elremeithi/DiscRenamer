@@ -157,7 +157,7 @@ public static class Sources
     }
 
     /// <summary>Romanization without long-vowel spellings, so "yuuki" = "yuki" and "satou"/"satoh" = "sato".</summary>
-    static string Romaji(string s) => Regex.Replace(Regex.Replace((s ?? "").ToLowerInvariant(), "ou|oo|oh(?![aeiouy])", "o"), "([aiue])\\1", "$1");
+    public static string Romaji(string s) => Regex.Replace(Regex.Replace((s ?? "").ToLowerInvariant(), "ou|oo|oh(?![aeiouy])", "o"), "([aiue])\\1", "$1");
 
     /// <summary>Every separate source that backs this Japanese and this English name for the release.</summary>
     public static (HashSet<string> Jp, HashSet<string> En) NameSupport(ReleaseInfo info, string jp, string en, string jpHint, string enHint, Dictionary<string, string> names)
@@ -441,7 +441,14 @@ public static class Sources
                     { if (shopJp.Any(c => c.Jp == a.Japanese)) agrees.Add("Japanese name"); else differs.Add($"{a.Japanese} (shops: {string.Join(" ", shopJp.Select(c => c.Jp))})"); }
                     var shopEn = info.Cast.Where(c => c.En != "").ToList();
                     if (shopEn.Count > 0 && a.English != "" && Ai.EnglishInEvidence(a.English, ev) && !Junk(a.English))
-                    { if (shopEn.Any(c => SameEnglish(Romaji(c.En), Romaji(a.English)))) agrees.Add("English name"); else differs.Add($"{a.English} (shops: {string.Join(", ", shopEn.Select(c => c.En))})"); }
+                    {
+                        if (shopEn.Any(c => SameEnglish(c.En, a.English))) agrees.Add("English name");
+                        else if (shopEn.Any(c => SameEnglish(Romaji(c.En), Romaji(a.English))))
+                        {
+                            // same name, other spelling: kept, so the new file name carries both spellings
+                            agrees.Add($"English name (also spelled {a.English})");
+                            info.Back(info.EnSrc, a.English, "local AI");
+                        } else differs.Add($"{a.English} (shops: {string.Join(", ", shopEn.Select(c => c.En))})"); }
                     var parts = new List<string>();
                     if (agrees.Count > 0) parts.Add("agrees on " + string.Join(", ", agrees));
                     if (differs.Count > 0) { parts.Add("read " + string.Join(", ", differs) + " - check"); info.AiDisagrees = true; }

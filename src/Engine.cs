@@ -254,9 +254,36 @@ public static class Engine
 
     // ---------------------------------------------------------------- scan
 
+    /// <summary>
+    /// Other spellings of the chosen English name found for this title ("yuuki mita" next to "yuki mita"): the
+    /// shops, websites, the AI, the old file name and its folder. They're kept in the new name so nothing that
+    /// was known is lost and the file can be found by either spelling. One performer only.
+    /// </summary>
+    public static List<string> EnglishVariants(Row r)
+    {
+        var res = new List<string>();
+        var en = (r.English ?? "").Trim().ToLowerInvariant();
+        if (en == "" || r.Japanese.Contains(' ')) return res;
+        var cands = new List<string> { r.EnHint, r.DirEn };
+        if (r.Info != null) cands.AddRange(r.Info.EnSrc.Keys);
+        foreach (var c0 in cands)
+        {
+            var c = (c0 ?? "").Trim().ToLowerInvariant();
+            if (c == "" || Sources.SameEnglish(c, en) || res.Any(x => Sources.SameEnglish(x, c))) continue;
+            if (!Sources.SameEnglish(Sources.Romaji(c), Sources.Romaji(en))) continue;
+            // written in the same word order as the chosen name
+            var w = c.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (w.Length == 2 && Sources.Romaji(w[0]) != Sources.Romaji(en.Split(' ')[0])) c = w[1] + " " + w[0];
+            res.Add(c);
+        }
+        return res;
+    }
+
     public static string NewBase(Row r)
     {
-        var name = string.Join(" ", new[] { r.English, r.Japanese }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        var alt = EnglishVariants(r);
+        var english = alt.Count == 0 ? r.English : $"{r.English} ({string.Join(", ", alt)})";
+        var name = string.Join(" ", new[] { english, r.Japanese }.Where(x => !string.IsNullOrWhiteSpace(x)));
         var b = $"{r.Date} {r.Code} - {name} {(r.Res != "" ? r.Res + "p" : "")} {r.Suffix}";
         b = Regex.Replace(b, @"\s+", " ").Trim();
         return Regex.Replace(b, @"[\\/:*?""<>|]", "");
