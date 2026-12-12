@@ -601,6 +601,18 @@ public static class Engine
         var log = new List<string[]>();
         void Log(string a, string from, string to, string src, string res) => log.Add(new[] { a, from, to, src, res });
 
+        // folders that hold real files now: only these may be removed after merging, once this run has emptied them.
+        // Folders that are already empty (or hold only Thumbs.db / desktop.ini / shortcuts) are someone's own
+        // structure (pics\, B1\A9\ …) and are left exactly as they are.
+        var hadFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (opt.Flatten)
+            foreach (var f in new DirectoryInfo(root).EnumerateFiles("*", SearchOption.AllDirectories))
+            {
+                if (FolderJunk(f) != null) continue;
+                for (var d = f.Directory; d != null && !d.FullName.TrimEnd('\\').Equals(root, StringComparison.OrdinalIgnoreCase); d = d.Parent)
+                    if (!hadFiles.Add(d.FullName.TrimEnd('\\'))) break;
+            }
+
         // every row is ticked after a scan, so anything still missing a date, name or resolution is skipped here
         foreach (var r in rows.Where(x => x.Apply && !x.AlreadyNamed && !x.NoCode && !Ready(x)))
         { r.Apply = false; Log("skipped", r.FullPath, "", "", "missing date/name/resolution"); }
@@ -694,7 +706,7 @@ public static class Engine
                 // Windows' thumbnail cache and internet shortcuts are deleted instead of moved, so their folder can go
                 if (FolderJunk(f) is string what)
                 {
-                    if (DeleteThumbs(f)) Log("delete", f.FullName, "", what, "ok");
+                    if (hadFiles.Contains(f.DirectoryName.TrimEnd('\\')) && DeleteThumbs(f)) Log("delete", f.FullName, "", what, "ok");
                     continue;
                 }
                 var dest = Path.Combine(root, f.Name);
@@ -706,6 +718,7 @@ public static class Engine
             {
                 if (d.Name == "_replaced-covers") continue;
                 if (InDiscNow(d.FullName)) continue;   // e.g. an empty AUDIO_TS belongs to the DVD and must stay
+                if (!hadFiles.Contains(d.FullName.TrimEnd('\\'))) continue;   // was already empty before this run: not ours to remove
                 try
                 {
                     // a folder holding nothing but Thumbs.db / internet shortcuts counts as empty

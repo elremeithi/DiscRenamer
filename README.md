@@ -22,7 +22,8 @@ Double-click `app\DiscRenamer.exe`. You need the .NET 8 Desktop Runtime, which i
    - **Download missing covers** (on by default)
    - **Replace smaller existing covers**: the old cover is kept in `_replaced-covers\`.
    - **Folders:**
-     - **Merge everything into the top folder and delete empty folders** (default): every file, including ones that weren't renamed, is moved into the folder you scanned, and the emptied subfolders are removed. DVD/Blu-ray folders move up whole. Undo puts everything back.
+     - **Merge everything into the top folder and delete empty folders** (default): every file, including ones that weren't renamed, is moved into the folder you scanned. DVD/Blu-ray folders move up whole. Undo puts everything back.
+       - **Which folders are removed:** only folders that this run emptied. A folder that was already empty before you pressed Apply (`pics\`, `B1\A9\` …), or that held only Thumbs.db, desktop.ini or internet shortcuts, is kept as it is, together with those files. So is any folder that still contains one of those after the move.
      - **Keep folders as they are**: each file is renamed where it is.
 4. **Apply ticked rows** asks you to confirm first.
 
