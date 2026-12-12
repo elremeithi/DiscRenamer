@@ -33,6 +33,7 @@ Files that are already renamed but have no cover get a cover search too.
 - **Order:** full jacket (back + front side by side) or front cover first, then the back cover, then other pictures, then screenshot sheets / trickplay contact sheets. Within each kind, the biggest comes first.
 - **From the name:** words like `screenshots`, `thumbs`, `caps`, `back`, `front`, `cover`, `jacket`, DMM's `…pl` (full jacket) / `…ps` (front), and a `b` or `f` right after the code (`ENFD-5393b`).
 - **From the picture:** a contact sheet is a grid of frames split by plain lines across the whole width and height, so it's never taken as the cover, even when it's the biggest picture. Otherwise a wide picture is a jacket and a tall one a front cover.
+- **Pictures renamed earlier:** a scan also checks pictures that are already named (`… 480p.jpg`, `… 480p_1.jpg` …). If a screenshot sheet has the main name and the cover is one of the numbered ones, they swap names so the cover is first; other pictures move up or down to make room. These rows show as `reorder`. Sets already in order are left alone, and undo swaps them back.
 - **Downloaded covers:** when a shop has the front and back as two files, they're joined into one jacket, back on the left and front on the right, like the ready-made jackets.
 
 **Pictures without a video:** covers or screenshots whose release code has no video in the folder (e.g. `ENFD-5393.jpg`, `ENFD-5393s.jpg`) are looked up like any title.

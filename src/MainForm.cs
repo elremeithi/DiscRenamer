@@ -253,7 +253,7 @@ public class MainForm : Form
             var gr = grid.Rows[i]; gr.Tag = r;
             if (r.NoCode || (r.AlreadyNamed && !r.Apply)) gr.DefaultCellStyle.ForeColor = Color.Gray;
             else if (r.Unsure || (!r.Apply && !r.AlreadyNamed)) gr.DefaultCellStyle.BackColor = Color.LightYellow;
-            if (r.AlreadyNamed) foreach (var n in new[] { "Code", "Date", "English", "Japanese", "Res", "Suffix" }) gr.Cells[n].ReadOnly = true;
+            if (r.AlreadyNamed || r.Type == "reorder") foreach (var n in new[] { "Code", "Date", "English", "Japanese", "Res", "Suffix" }) gr.Cells[n].ReadOnly = true;
         }
         busyEdit = false;
         grid.InvalidateCell(0, -1);

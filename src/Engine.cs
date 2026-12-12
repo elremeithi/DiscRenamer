@@ -331,6 +331,7 @@ public static class Engine
     }
 
     public static bool Ready(Row r) =>
+        r.Type == "reorder" ||
         Regex.IsMatch(r.Date ?? "", @"^\d{8}$") && r.Code != "" && r.Japanese != "" && r.English != "" && (r.Res != "" || r.Type == "pictures");
 
     /// <summary>
@@ -593,8 +594,35 @@ public static class Engine
                     Note = "picture of " + code + ", goes with " + first.Name });
         }
 
+        // pictures renamed earlier ("… 480p.jpg", "… 480p_1.jpg" …): if a screenshot sheet holds the main name and the
+        // DVD cover is one of the numbered ones, the names are swapped round so the cover is first again
+        foreach (var g in images.Where(im => DoneName.IsMatch(im.Name))
+                     .Select(im => (im, m: Regex.Match(Path.GetFileNameWithoutExtension(im.Name), @"^(.*?)(?:_(\d+))?$")))
+                     .GroupBy(x => (x.im.DirectoryName + "\\" + x.m.Groups[1].Value).ToLowerInvariant()))
+        {
+            var set = g.Select(x => (x.im, Index: x.m.Groups[2].Success ? int.Parse(x.m.Groups[2].Value) : 0, Base: x.m.Groups[1].Value)).ToList();
+            if (set.Count < 2 || set.Select(x => x.Index).Distinct().Count() != set.Count) continue;
+            ct.ThrowIfCancellationRequested();
+            // same slots as now, filled cover first; pictures of the same kind keep their order
+            var slots = set.Select(x => x.Index).OrderBy(i => i).ToList();
+            var want = set.OrderBy(x => (int)Covers.KindOf(x.im.FullName)).ThenBy(x => x.Index).ToList();
+            if (want.Select(x => x.Index).SequenceEqual(slots)) continue;
+            progress("Putting the cover first for " + set[0].Base);
+            for (int s = 0; s < want.Count; s++)
+            {
+                var (im, idx, bas) = want[s];
+                var newName = bas + (slots[s] == 0 ? "" : "_" + slots[s]) + im.Extension;
+                if (newName.Equals(im.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                var kind = Covers.KindOf(im.FullName);
+                rows.Add(new Row { Type = "reorder", Folder = Rel(im), OldName = im.Name, NewName = newName, FullPath = im.FullName, Ext = im.Extension,
+                    Code = DoneName.Match(im.Name).Groups[1].Value,
+                    Note = (slots[s] == 0 ? $"the {kind.ToString().ToLowerInvariant()} becomes the main picture" : $"{kind.ToString().ToLowerInvariant()} moves to number {slots[s]}") + "; " });
+            }
+        }
+
         foreach (var r in rows)
         {
+            if (r.Type == "reorder") { r.Apply = true; continue; }
             Refresh(r);
             if (r.Type == "video" && !r.NoCode)
             {
@@ -656,7 +684,7 @@ public static class Engine
     public static void CheckClashes(List<Row> rows)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var r in rows.Where(x => x.Apply && !x.AlreadyNamed))
+        foreach (var r in rows.Where(x => x.Apply && !x.AlreadyNamed && x.Type != "reorder"))   // reordered pictures swap names among themselves
         {
             var dir = Path.GetDirectoryName(r.FullPath);
             var key = Path.Combine(dir, r.NewName);
@@ -688,7 +716,33 @@ public static class Engine
         // every row is ticked after a scan, so anything still missing a date, name or resolution is skipped here
         foreach (var r in rows.Where(x => x.Apply && !x.AlreadyNamed && !x.NoCode && !Ready(x)))
         { r.Apply = false; Log("skipped", r.FullPath, "", "", "missing date/name/resolution"); }
-        var todo = rows.Where(x => x.Apply && !x.AlreadyNamed && !x.NoCode && x.NewName != "" && x.NewName != x.OldName).ToList();
+        // pictures renamed earlier that swap names (cover first): through a temporary name, so no name is ever taken
+        var swaps = rows.Where(x => x.Apply && x.Type == "reorder").ToList();
+        var parked = new List<(Row r, string tmp)>();
+        foreach (var r in swaps)
+        {
+            var tmp = Path.Combine(Path.GetDirectoryName(r.FullPath), "_reorder-" + Guid.NewGuid().ToString("N")[..8] + r.Ext);
+            try { File.Move(r.FullPath, tmp); Log("rename", r.FullPath, tmp, "", "ok"); parked.Add((r, tmp)); }
+            catch (Exception e) { Log("rename", r.FullPath, tmp, "", "error: " + e.Message); }
+        }
+        foreach (var (r, tmp) in parked)
+        {
+            var dest = Path.Combine(Path.GetDirectoryName(r.FullPath), r.NewName);
+            progress("Renaming " + r.OldName);
+            try
+            {
+                if (File.Exists(dest)) throw new IOException("name already used");
+                File.Move(tmp, dest); r.DonePath = dest; Log("rename", tmp, dest, "", "ok");
+            }
+            catch (Exception e)
+            {
+                // put it back under its old name rather than leave a temporary name behind
+                try { File.Move(tmp, r.FullPath); Log("rename", tmp, r.FullPath, "", "ok"); } catch { }
+                Log("rename", r.FullPath, dest, "", "error: " + e.Message);
+            }
+        }
+
+        var todo = rows.Where(x => x.Apply && !x.AlreadyNamed && !x.NoCode && x.Type != "reorder" && x.NewName != "" && x.NewName != x.OldName).ToList();
         // pictures inside a disc folder are renamed before the folder itself, because their paths change with it
         todo = todo.Where(x => x.Video?.IsDisc == true).Concat(todo.Where(x => x.Video?.IsDisc != true)).ToList();
         foreach (var r in todo)

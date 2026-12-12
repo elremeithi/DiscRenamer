@@ -142,9 +142,12 @@ public static class Covers
     /// </summary>
     public static Kind KindOf(string path)
     {
-        lock (KindCache) if (KindCache.TryGetValue(path, out var k)) return k;
+        // keyed by size and date too: after names are swapped, the same path holds a different picture
+        string key = path;
+        try { var fi = new FileInfo(path); key = $"{path}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}"; } catch { }
+        lock (KindCache) if (KindCache.TryGetValue(key, out var k)) return k;
         var kind = Classify(path);
-        lock (KindCache) KindCache[path] = kind;
+        lock (KindCache) KindCache[key] = kind;
         return kind;
     }
 
