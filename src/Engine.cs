@@ -12,6 +12,8 @@ public class Row
     public string Code = "", Date = "", English = "", Japanese = "", Res = "", Suffix = "";
     public string NewName = "", Cover = "", Genre = "", Sources = "", Note = "";
     public bool CodeGuessed, AlreadyNamed, NoCode, NeedsCheck;
+    public bool Unsure;                 // not fully confirmed: ticked anyway, but shown yellow so it gets a look
+    public string Dup = "";             // a smaller copy of a title another file already has: "dup720", "dup1080-2" …
     public bool IsDisc;                 // a DVD/Blu-ray folder: the folder is renamed, its files are not
     public bool Verified, Learned;      // names + date backed by 2+ sources / a name learned from another title
     public string JpHint = "", EnHint = "";
@@ -281,10 +283,12 @@ public static class Engine
 
     public static string NewBase(Row r)
     {
-        var alt = EnglishVariants(r);
+        // a cover is named exactly like its video
+        var v = r.Type == "cover" && r.Video != null ? r.Video : r;
+        var alt = EnglishVariants(v);
         var english = alt.Count == 0 ? r.English : $"{r.English} ({string.Join(", ", alt)})";
         var name = string.Join(" ", new[] { english, r.Japanese }.Where(x => !string.IsNullOrWhiteSpace(x)));
-        var b = $"{r.Date} {r.Code} - {name} {(r.Res != "" ? r.Res + "p" : "")} {r.Suffix}";
+        var b = $"{r.Date} {r.Code} - {name} {(r.Res != "" ? r.Res + "p" : "")} {r.Suffix} {v.Dup}";
         b = Regex.Replace(b, @"\s+", " ").Trim();
         return Regex.Replace(b, @"[\\/:*?""<>|]", "");
     }
@@ -455,6 +459,8 @@ public static class Engine
             Verify(x, learned);
         }
 
+        MarkDuplicates(root, rows, opt);
+
         // cover images that belong to a video
         foreach (var im in images)
         {
@@ -464,7 +470,7 @@ public static class Engine
             var c = GetCode(Path.GetFileNameWithoutExtension(im.Name));
             if (c == null || c.Value.Guess) continue;
             var vids = rows.Where(x => x.Type == "video" && x.Code == c.Value.Code && !x.AlreadyNamed).ToList();
-            var main = vids.Where(x => x.Suffix == "").OrderBy(x => x.Folder == rel ? 0 : 1).Concat(vids).FirstOrDefault();
+            var main = vids.Where(x => x.Suffix == "" && x.Dup == "").OrderBy(x => x.Folder == rel ? 0 : 1).Concat(vids).FirstOrDefault();
             if (main == null || main.CoverRow != null) continue;   // photo sets, extra images: left alone
             var r = new Row { Type = "cover", Folder = rel, OldName = im.Name, FullPath = im.FullName, Ext = im.Extension, Code = c.Value.Code,
                 Date = main.Date, English = main.English, Japanese = main.Japanese, Res = main.Res, Suffix = main.Suffix, Genre = main.Genre,
@@ -492,7 +498,7 @@ public static class Engine
             // a picture that says special / enhanced / sample belongs to that version of the video
             var lower = im.Name.ToLowerInvariant();
             var want = lower.Contains("special") || Regex.IsMatch(lower, @"[-_]sp[-_.]") ? "special" : lower.Contains("enhanc") ? "enhanced" : lower.Contains("sample") ? "sample" : "";
-            var main = vids.OrderBy(x => x.Suffix == want ? 0 : 1)
+            var main = vids.OrderBy(x => x.Suffix == want ? 0 : 1).ThenBy(x => x.Dup == "" ? 0 : 1)
                            .ThenBy(x => x.Folder == rel || rel.StartsWith(x.Folder + "\\") ? 0 : 1).First();
             if (!extras.TryGetValue(main, out var list)) extras[main] = list = new List<FileInfo>();
             list.Add(im);
@@ -526,11 +532,53 @@ public static class Engine
             if (r.AlreadyNamed) r.Apply = r.Cover == "find online" || r.Cover == "upgrade if bigger";
             else if (r.Type == "extra") r.Apply = r.Video.AlreadyNamed || r.Video.Apply;
             else if (r.Type == "cover") r.Apply = r.Video.Apply;
-            // a title is ticked when it has everything and its names and date are backed by two separate sources
-            else if (!r.NoCode) r.Apply = Ready(r) && r.Verified && !r.NeedsCheck;
+            // every title is ticked; one that isn't complete, or whose names and date aren't backed by two separate
+            // sources, is shown yellow so it gets a look. Rows still missing a date, name or resolution are skipped at Apply.
+            else if (!r.NoCode) { r.Unsure = !(Ready(r) && r.Verified && !r.NeedsCheck); r.Apply = true; }
         }
+        foreach (var r in rows.Where(x => x.Type is "cover" or "extra" && x.Video != null)) r.Unsure = r.Video.Unsure;
         CheckClashes(rows);
         return rows;
+    }
+
+    /// <summary>
+    /// Files of the same title (same code and suffix, in the same folder, or anywhere when merging into the top
+    /// folder) are copies of one title: the biggest is the main one, the others get "dup" + their resolution at the end of the
+    /// name ("dup720"), and a number if that's taken too ("dup720-2"). A file already renamed stays the main one.
+    /// </summary>
+    static void MarkDuplicates(string root, List<Row> rows, Options opt)
+    {
+        var vids = rows.Where(x => x.Type == "video" && !x.NoCode && x.Code != "").ToList();
+        // the same title: same release code and suffix (sample / special …), whatever the resolution
+        string Key(Row x)
+        {
+            var dir = opt.Flatten ? root : Path.GetDirectoryName(x.FullPath.TrimEnd('\\'));
+            return (dir + "|" + x.Code + "|" + x.Suffix).ToLowerInvariant();
+        }
+        foreach (var g in vids.GroupBy(Key).Where(g => g.Count() > 1))
+        {
+            var ordered = g.OrderBy(x => x.AlreadyNamed ? 0 : 1).ThenByDescending(SizeOf).ToList();
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var main = ordered[0];
+            foreach (var x in ordered.Skip(1).Where(x => !x.AlreadyNamed))
+            {
+                var tag = "dup" + x.Res;
+                for (int n = 2; !used.Add(tag); n++) tag = "dup" + x.Res + "-" + n;
+                x.Dup = tag;
+                x.Note += $"same title as the bigger {main.OldName} ({SizeOf(main) / 1048576:N0} MB vs {SizeOf(x) / 1048576:N0} MB) - marked {tag}; ";
+            }
+            main.Note += $"biggest of {g.Count()} copies - kept as the main one; ";
+        }
+    }
+
+    static long SizeOf(Row r)
+    {
+        try
+        {
+            if (r.IsDisc) return new DirectoryInfo(r.FullPath).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length);
+            return new FileInfo(r.FullPath).Length;
+        }
+        catch { return 0; }
     }
 
     public static void CheckClashes(List<Row> rows)
@@ -553,6 +601,9 @@ public static class Engine
         var log = new List<string[]>();
         void Log(string a, string from, string to, string src, string res) => log.Add(new[] { a, from, to, src, res });
 
+        // every row is ticked after a scan, so anything still missing a date, name or resolution is skipped here
+        foreach (var r in rows.Where(x => x.Apply && !x.AlreadyNamed && !x.NoCode && !Ready(x)))
+        { r.Apply = false; Log("skipped", r.FullPath, "", "", "missing date/name/resolution"); }
         var todo = rows.Where(x => x.Apply && !x.AlreadyNamed && !x.NoCode && x.NewName != "" && x.NewName != x.OldName).ToList();
         // pictures inside a disc folder are renamed before the folder itself, because their paths change with it
         todo = todo.Where(x => x.Video?.IsDisc == true).Concat(todo.Where(x => x.Video?.IsDisc != true)).ToList();

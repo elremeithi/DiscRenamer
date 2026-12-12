@@ -231,9 +231,11 @@ public class MainForm : Form
             var opt = Opt();
             rows = await Task.Run(() => Engine.Scan(folder, opt, Say, cts.Token));
             ShowRows();
-            int ready = rows.Count(r => r.Apply);
-            int need = rows.Count(r => !r.Apply && !r.NoCode && !r.AlreadyNamed);
-            Say($"{ready} rows ticked and ready. {need} need your input (yellow): fill the blanks, then tick them. Grey rows are left alone.");
+            int ticked = rows.Count(r => r.Apply);
+            int check = rows.Count(r => r.Type == "video" && r.Unsure);
+            int dups = rows.Count(r => r.Dup != "");
+            Say($"{ticked} rows ticked. {check} titles are yellow: not fully confirmed, check them before applying (rows still missing a date, name or resolution are skipped)." +
+                (dups > 0 ? $" {dups} smaller copies marked dup." : "") + " Grey rows are left alone.");
             if (Web.Offline) { Say(Web.OfflineMessage); MessageBox.Show(this, Web.OfflineMessage, "No internet connection", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
         catch (OperationCanceledException) { Say("Scan stopped."); }
@@ -250,7 +252,7 @@ public class MainForm : Form
             int i = grid.Rows.Add(r.Apply, r.IsDisc ? "disc" : r.Type, r.Folder, r.OldName, r.Code, r.Date, r.English, r.Japanese, r.Res, r.Suffix, r.NewName, r.Cover, r.Genre, r.Sources, r.Note);
             var gr = grid.Rows[i]; gr.Tag = r;
             if (r.NoCode || (r.AlreadyNamed && !r.Apply)) gr.DefaultCellStyle.ForeColor = Color.Gray;
-            else if (!r.Apply && !r.AlreadyNamed) gr.DefaultCellStyle.BackColor = Color.LightYellow;
+            else if (r.Unsure || (!r.Apply && !r.AlreadyNamed)) gr.DefaultCellStyle.BackColor = Color.LightYellow;
             if (r.AlreadyNamed) foreach (var n in new[] { "Code", "Date", "English", "Japanese", "Res", "Suffix" }) gr.Cells[n].ReadOnly = true;
         }
         busyEdit = false;
@@ -344,7 +346,9 @@ public class MainForm : Form
         if (opt.DownloadCovers) msg += ", download missing covers (largest found, back+front side by side when possible)";
         if (opt.UpgradeCovers) msg += ", replace smaller covers";
         if (opt.Flatten) msg += ", move ALL files into the top folder and remove emptied subfolders";
-        msg += "?\n\nEverything is logged so it can be undone.";
+        int unsure = rows.Count(r => r.Apply && r.Type == "video" && r.Unsure);
+        msg += "?" + (unsure > 0 ? $"\n\n{unsure} of the ticked titles are yellow (not fully confirmed by two sources)." : "") +
+               "\n\nEverything is logged so it can be undone.";
         if (MessageBox.Show(this, msg, "Confirm", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
         Busy(true);
         var folder = txtFolder.Text.Trim();

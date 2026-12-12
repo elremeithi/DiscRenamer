@@ -12,10 +12,11 @@ Double-click `app\DiscRenamer.exe`. You need the .NET 8 Desktop Runtime, which i
 
 1. **Folder...**, then **Scan**. Network paths such as `\\s71\myfolders\...` work.
 2. Check the table:
-   - **Ticked rows** are ready to go.
-   - **Yellow rows** need you to fill in a date (YYYYMMDD), a name or a resolution, and then tick **Apply**. English names you type are remembered in `names.csv`.
+   - **Every title is ticked** after a scan, yellow ones included.
+   - **Yellow rows** aren't fully confirmed: a name or the date isn't backed by two sources, something is missing, or a check flagged it. Look at them before applying, or untick them. A row still missing a date (YYYYMMDD), a name or a resolution is skipped at Apply until you fill it in. English names you type are remembered in `names.csv`.
+   - **Copies of one title:** when several files have the same release code (and suffix) in one folder, or anywhere when merging into the top folder, the biggest is the main one. The others get `dup` and their resolution at the end of the name, plus a number if needed: `… 720p dup720.mp4`, `… 720p dup720-2.mkv`. A file that's already renamed stays the main one. The Note column shows the sizes.
    - **Grey rows** are left alone: they have no release code, or they're already renamed and already have a cover.
-   - **Suffix**: `sample`, `special` or `enhanced` is added when the file name or a small file size suggests it. Clear the cell if that's wrong. If two files would get the same name, the row stays unticked until you give one of them a suffix.
+   - **Suffix**: `sample`, `special` or `enhanced` is added when the file name or a small file size suggests it. Clear the cell if that's wrong. If two files would still get the same name, the row is unticked until you give one of them a suffix.
    - **Show best cover for selected row** previews the cover the app would save.
 3. Options:
    - **Download missing covers** (on by default)
@@ -66,7 +67,7 @@ Notes:
 
 ## How it decides (built-in rules, no AI service)
 
-- **2-source check:** a title is only ticked automatically when each performer's **Japanese and English name** are each backed by at least **two separate sources**, and the **date** by a shop or two websites.
+- **2-source check:** a title is only shown white (not yellow) when each performer's **Japanese and English name** are each backed by at least **two separate sources**, and the **date** by a shop or two websites.
   - **What counts as a source:** Neowing, CDJapan, the DMM API, each separate website in the search results, the file name, the folder name, and your names list (for the English name).
   - **One source only:** for a file with just a release code, the app keeps searching until a second source agrees. If none does, the row stays yellow and says so.
   - **The Note column** lists what backs each name, for example `寺田安裕香 [suruga-ya.jp, xasiat.com] / ayuka terada [suruga-ya.jp, yesasia.com]`.
