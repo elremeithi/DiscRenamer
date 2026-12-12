@@ -14,8 +14,9 @@ public class MainForm : Form
     readonly Button btnSettings = Btn("Settings...");
     readonly CheckBox chkCovers = new() { Text = "Download missing covers", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
     readonly CheckBox chkUpgrade = new() { Text = "Replace smaller existing covers (old ones kept in _replaced-covers)", AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
-    readonly RadioButton radKeep = new() { Text = "Keep folders as they are", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
-    readonly RadioButton radMerge = new() { Text = "Merge everything into the top folder and delete empty folders", AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
+    readonly CheckBox chkPicFolders = new() { Text = "Pictures without a video: rename and move into a folder of their own", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
+    readonly RadioButton radKeep = new() { Text = "Keep folders as they are", AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
+    readonly RadioButton radMerge = new() { Text = "Merge everything into the top folder and delete empty folders", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
     readonly DataGridView grid = new() { Dock = DockStyle.Fill, AllowUserToAddRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.CellSelect,
         ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize, AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None };
     readonly PictureBox pic = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(40, 40, 40) };
@@ -50,7 +51,7 @@ public class MainForm : Form
 
     public MainForm(string folder)
     {
-        Text = "DiscRenamer";
+        Text = "DiscRenamer " + typeof(MainForm).Assembly.GetName().Version.ToString(3);   // from <Version> in the .csproj
         Icon = AppIcon;
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
@@ -79,7 +80,7 @@ public class MainForm : Form
         // toolbar row 2: cover options; row 3: folder handling. Both wrap onto more lines when the window is narrow
         var row2 = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = Padding.Empty };
         row2.Controls.Add(new Label { Text = "Covers:", AutoSize = true, Margin = new Padding(3, 8, 6, 3), Font = new Font(Font, FontStyle.Bold) });
-        row2.Controls.AddRange(new Control[] { chkCovers, chkUpgrade });
+        row2.Controls.AddRange(new Control[] { chkCovers, chkUpgrade, chkPicFolders });
         var row3 = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = Padding.Empty };
         row3.Controls.Add(new Label { Text = "Folders:", AutoSize = true, Margin = new Padding(3, 8, 6, 3), Font = new Font(Font, FontStyle.Bold) });
         row3.Controls.AddRange(new Control[] { radKeep, radMerge });
@@ -113,7 +114,7 @@ public class MainForm : Form
         bar.Size = new Size(S(160), S(16));
         bottom.Controls.Add(status, 0, 0); bottom.Controls.Add(bar, 1, 0);
         root.Controls.Add(bottom, 0, 2);
-        status.Text = "Pick a folder and press Scan. Nothing changes until you press Apply.";
+        status.Text = "Pick a folder and press Scan, or drag a folder onto this window. Nothing changes until you press Apply.";
 
         foreach (var c in Cols)
         {
@@ -167,6 +168,41 @@ public class MainForm : Form
         btnFindCover.Click += async (_, _) => await PreviewCoverAsync();
         grid.CurrentCellDirtyStateChanged += (_, _) => { if (grid.IsCurrentCellDirty) grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
         grid.CellValueChanged += OnCellChanged;
+
+        // drag and drop: a folder (or a file, meaning its folder) dropped anywhere on the window is scanned
+        foreach (var c in new Control[] { this, root, toolbar, row1, row2, row3, txtFolder, grid, split, split.Panel1, split.Panel2, preview, pic, picInfo, bottom, status })
+        {
+            c.AllowDrop = true;
+            c.DragEnter += OnDragEnter;
+            c.DragOver += OnDragEnter;
+            c.DragDrop += OnDragDrop;
+        }
+        // started with a folder (dropped on the exe or its icon): scan it straight away
+        Shown += async (_, _) => { if (Directory.Exists(txtFolder.Text.Trim())) await ScanAsync(); };
+    }
+
+    static string DroppedFolder(DragEventArgs e)
+    {
+        if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0) return null;
+        var p = paths[0];
+        if (Directory.Exists(p)) return p;
+        if (File.Exists(p)) return Path.GetDirectoryName(p);
+        return null;
+    }
+
+    void OnDragEnter(object sender, DragEventArgs e)
+    {
+        bool ok = !btnStop.Enabled && DroppedFolder(e) != null;   // not while a scan or apply is running
+        e.Effect = ok ? DragDropEffects.Copy : DragDropEffects.None;
+    }
+
+    async void OnDragDrop(object sender, DragEventArgs e)
+    {
+        var folder = DroppedFolder(e);
+        if (folder == null || btnStop.Enabled) return;
+        txtFolder.Text = folder;
+        Activate();
+        await ScanAsync();
     }
 
     // the select-all box ticks every row; Apply simply skips rows that have nothing to do
@@ -183,7 +219,7 @@ public class MainForm : Form
         btnStop.Enabled = on; bar.Visible = on;
     }
 
-    Options Opt() => new() { DownloadCovers = chkCovers.Checked, UpgradeCovers = chkUpgrade.Checked, Flatten = radMerge.Checked };
+    Options Opt() => new() { DownloadCovers = chkCovers.Checked, UpgradeCovers = chkUpgrade.Checked, Flatten = radMerge.Checked, PictureFolders = chkPicFolders.Checked };
 
     async Task ScanAsync()
     {
@@ -196,9 +232,12 @@ public class MainForm : Form
             var opt = Opt();
             rows = await Task.Run(() => Engine.Scan(folder, opt, Say, cts.Token));
             ShowRows();
-            int ready = rows.Count(r => r.Apply);
-            int need = rows.Count(r => !r.Apply && !r.NoCode && !r.AlreadyNamed);
-            Say($"{ready} rows ticked and ready. {need} need your input (yellow): fill the blanks, then tick them. Grey rows are left alone.");
+            int ticked = rows.Count(r => r.Apply);
+            int check = rows.Count(r => r.Type == "video" && r.Unsure);
+            int dups = rows.Count(r => r.Dup != "");
+            Say($"{ticked} rows ticked. {check} titles are yellow: not fully confirmed, check them before applying (rows still missing a date, name or resolution are skipped)." +
+                (dups > 0 ? $" {dups} smaller copies marked dup." : "") + " Grey rows are left alone.");
+            if (Web.Offline) { Say(Web.OfflineMessage); MessageBox.Show(this, Web.OfflineMessage, "No internet connection", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
         catch (OperationCanceledException) { Say("Scan stopped."); }
         catch (Exception e) { Say("Scan failed: " + e.Message); }
@@ -214,8 +253,8 @@ public class MainForm : Form
             int i = grid.Rows.Add(r.Apply, r.IsDisc ? "disc" : r.Type, r.Folder, r.OldName, r.Code, r.Date, r.English, r.Japanese, r.Res, r.Suffix, r.NewName, r.Cover, r.Genre, r.Sources, r.Note);
             var gr = grid.Rows[i]; gr.Tag = r;
             if (r.NoCode || (r.AlreadyNamed && !r.Apply)) gr.DefaultCellStyle.ForeColor = Color.Gray;
-            else if (!r.Apply && !r.AlreadyNamed) gr.DefaultCellStyle.BackColor = Color.LightYellow;
-            if (r.AlreadyNamed) foreach (var n in new[] { "Code", "Date", "English", "Japanese", "Res", "Suffix" }) gr.Cells[n].ReadOnly = true;
+            else if (r.Unsure || (!r.Apply && !r.AlreadyNamed)) gr.DefaultCellStyle.BackColor = Color.LightYellow;
+            if (r.AlreadyNamed || r.Type == "reorder") foreach (var n in new[] { "Code", "Date", "English", "Japanese", "Res", "Suffix" }) gr.Cells[n].ReadOnly = true;
         }
         busyEdit = false;
         grid.InvalidateCell(0, -1);
@@ -239,13 +278,13 @@ public class MainForm : Form
                 foreach (DataGridViewRow o in grid.Rows)
                 {
                     var x = (Row)o.Tag;
-                    if (x == r.CoverRow || (x.Type == "extra" && x.Video == r)) { x.Apply = r.Apply; SetCell(o, "Apply", r.Apply); }
+                    if (x == r.CoverRow || (x.Type is "extra" or "pictures" && x.Video == r)) { x.Apply = r.Apply; SetCell(o, "Apply", r.Apply); }
                 }
                 return;
             }
             switch (name)
             {
-                case "Code": r.Code = val.ToUpperInvariant(); break;
+                case "Code": r.Code = val.ToUpperInvariant(); r.Found = null; r.CoverSearched = false; break;   // the cover is searched again at Apply
                 case "Date": r.Date = val; break;
                 case "English": r.English = val.ToLowerInvariant(); Engine.RememberName(r.Japanese, r.English); break;
                 case "Japanese": r.Japanese = val; break;
@@ -276,7 +315,7 @@ public class MainForm : Form
             foreach (DataGridViewRow o in grid.Rows)
             {
                 var x = (Row)o.Tag;
-                if (x.Type != "extra") continue;
+                if (x.Type != "extra" && !(x.Type == "pictures" && x.Video != null)) continue;
                 Engine.Refresh(x); SetCell(o, "NewName", x.NewName);
             }
         }
@@ -288,7 +327,7 @@ public class MainForm : Form
         if (grid.CurrentRow?.Tag is not Row r || r.Code == "") { picInfo.Text = "Select a row that has a release code."; return; }
         picInfo.Text = "Searching covers for " + r.Code + "...";
         var code = r.Code; var info = r.Info;
-        var best = await Task.Run(() => Covers.Find(code, info ?? Sources.Lookup(code, "")));
+        var best = (r.Video ?? r).Found ?? await Task.Run(() => Covers.Find(code, info ?? Sources.Lookup(code, "")));   // found during the scan
         if (best == null) { pic.Image = null; picInfo.Text = "No cover found online for " + code; return; }
         using var ms = new MemoryStream(best.Data);
         pic.Image = Image.FromStream(ms);
@@ -305,10 +344,12 @@ public class MainForm : Form
         var opt = Opt();
         int n = rows.Count(r => r.Apply && !r.AlreadyNamed);
         var msg = $"Rename {n} files";
-        if (opt.DownloadCovers) msg += ", download missing covers (largest found, back+front side by side when possible)";
+        if (opt.DownloadCovers) msg += ", save the covers the scan found (see the Cover column)";
         if (opt.UpgradeCovers) msg += ", replace smaller covers";
         if (opt.Flatten) msg += ", move ALL files into the top folder and remove emptied subfolders";
-        msg += "?\n\nEverything is logged so it can be undone.";
+        int unsure = rows.Count(r => r.Apply && r.Type == "video" && r.Unsure);
+        msg += "?" + (unsure > 0 ? $"\n\n{unsure} of the ticked titles are yellow (not fully confirmed by two sources)." : "") +
+               "\n\nEverything is logged so it can be undone.";
         if (MessageBox.Show(this, msg, "Confirm", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
         Busy(true);
         var folder = txtFolder.Text.Trim();
@@ -361,8 +402,8 @@ public class MainForm : Form
         var ap = Lbl("Local AI model (optional)", true); ap.Margin = new Padding(3, S(14), 3, 3); Full(ap);
         Full(Lbl("A model you run yourself (Ollama, LM Studio, llama.cpp …). It reads only the search snippets, and its answers are used only if they appear in those snippets.", c: Color.DimGray));
         var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(400) };
-        mode.Items.AddRange(new object[] { "Off", "When a search engine is rate-limiting (default)", "For every unsure result" });
-        mode.SelectedIndex = Ai.Mode == "off" ? 0 : Ai.Mode == "unsure" ? 2 : 1;
+        mode.Items.AddRange(new object[] { "Off", "When a search engine is rate-limiting", "For every unsure result (default)", "For every title (fills and double-checks everything; slower)" });
+        mode.SelectedIndex = Ai.Mode switch { "off" => 0, "ratelimited" => 1, "always" => 3, _ => 2 };
         g.Controls.Add(Lbl("Use it")); g.Controls.Add(mode);
         var style = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
         style.Items.AddRange(new object[] { "Ollama", "OpenAI-compatible (LM Studio, llama.cpp, vLLM …)" });
@@ -382,13 +423,13 @@ public class MainForm : Form
         void OfferSetup()
         {
             var model = tM.Text.Trim();
-            if (!Ai.SafeModelName(model)) { MessageBox.Show(f, "Enter a model name first, e.g. qwen2.5:7b", "Local AI"); return; }
+            if (!Ai.SafeModelName(model)) { MessageBox.Show(f, "Enter a model name first, e.g. " + Ai.DefaultModel, "Local AI"); return; }
             var have = Ai.LocalModels();
             if (have != null && have.Any(n => n == model || n == model + ":latest"))
             { MessageBox.Show(f, $"Ollama is running and '{model}' is already installed. Press Test connection.", "Local AI"); return; }
             var what = new List<string>();
             if (!Ai.OllamaInstalled) what.Add("• Ollama, from ollama.com, installed with winget (about 1.8 GB download)");
-            what.Add($"• The model '{model}'" + (model == "qwen2.5:7b" ? " (about 4.7 GB)" : " (size depends on the model)"));
+            what.Add($"• The model '{model}'" + (model == Ai.DefaultModel ? " (about 6.1 GB)" : model == "qwen2.5:7b" ? " (about 4.7 GB)" :" (size depends on the model)"));
             var q = "Set up the local AI on this PC?\n\n" + string.Join("\n", what) +
                     (!Ai.OllamaInstalled ? "\n\nInstalling accepts Ollama's licence." : "") +
                     "\n\nA window shows the progress. When it says Done, press Test connection.";
@@ -397,7 +438,7 @@ public class MainForm : Form
             {
                 Ai.StartSetup(model);
                 style.SelectedIndex = 0; tU.Text = "http://localhost:11434";
-                if (mode.SelectedIndex == 0) mode.SelectedIndex = 1;
+                if (mode.SelectedIndex == 0) mode.SelectedIndex = 2;
             }
             catch (Exception ex) { MessageBox.Show(f, "Could not start the setup: " + ex.Message + "\n\nYou can install Ollama yourself from ollama.com.", "Local AI"); }
         }
@@ -430,7 +471,7 @@ public class MainForm : Form
         if (cS.Checked && !tS.Text.Contains("%s")) { MessageBox.Show(this, "The SearXNG address needs %s where the search words go."); return; }
         Sources.DmmApiId = t1.Text.Trim(); Sources.DmmAffiliateId = t2.Text.Trim();
         Sources.UseYahoo = cY.Checked; Sources.UseSearx = cS.Checked; Sources.UseBing = cB.Checked; Sources.SearxUrl = tS.Text.Trim();
-        Ai.Mode = mode.SelectedIndex == 0 ? "off" : mode.SelectedIndex == 2 ? "unsure" : "ratelimited"; Ai.Unreachable = false; Ai.Style = style.SelectedIndex == 1 ? "openai" : "ollama"; Ai.Url = tU.Text.Trim(); Ai.Model = tM.Text.Trim(); Ai.Key = tK.Text;
+        Ai.Mode = mode.SelectedIndex switch { 0 => "off", 1 => "ratelimited", 3 => "always", _ => "unsure" }; Ai.Unreachable = false; Ai.Style = style.SelectedIndex == 1 ? "openai" : "ollama"; Ai.Url = tU.Text.Trim(); Ai.Model = tM.Text.Trim(); Ai.Key = tK.Text;
         try { Program.SaveSettings(); Say("Settings saved."); } catch (Exception e) { Say("Could not save settings: " + e.Message); }
     }
 }

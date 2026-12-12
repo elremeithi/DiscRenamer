@@ -11,18 +11,20 @@ namespace DiscRenamer;
 /// </summary>
 public static class Ai
 {
-    // "off", "ratelimited" (default: only when a search engine is rate-limiting us), or "unsure" (every unsure result)
-    public static string Mode = "ratelimited";
+    // "off", "ratelimited" (only when a search engine is rate-limiting us), "unsure" (default: every unsure result),
+    // or "always" (every title: the AI fills every missing value and double-checks what the shops gave)
+    public static string Mode = "unsure";
     public static string Style = "ollama";                       // "ollama" or "openai"
     public static string Url = "http://localhost:11434";
-    public static string Model = "qwen2.5:7b";
+    public const string DefaultModel = "qwen3.5:9b";             // 6.1 GB; fits a 12-16 GB graphics card with room to spare
+    public static string Model = DefaultModel;
     public static string Key = "";                               // only for OpenAI-compatible servers that need one
 
     public static bool Enabled => Mode != "off";
     // set when the server can't be reached; the rest of the scan then skips the AI instead of waiting on every title
     public static bool Unreachable;
 
-    static readonly HttpClient Client = new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(5) }) { Timeout = TimeSpan.FromSeconds(180) };
+    static readonly HttpClient Client = new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(5) }) { Timeout = TimeSpan.FromSeconds(300) };   // the first answer includes loading the model onto the graphics card
     static readonly object Gate = new();                         // one request at a time; local models are slow
 
     public class Answer { public string Date = "", Japanese = "", English = ""; }
@@ -69,10 +71,19 @@ public static class Ai
             }
             else
             {
-                var body = JsonSerializer.Serialize(new { model = Model, messages = msgs, stream = false, format = "json", options = new { temperature = 0 } });
+                // Qwen 3 / 3.5 "think" before answering by default; that's slow and not needed to copy facts out of snippets
+                var body = JsonSerializer.Serialize(new { model = Model, messages = msgs, stream = false, format = "json", think = false, options = new { temperature = 0, num_ctx = 8192 } });
                 req = new HttpRequestMessage(HttpMethod.Post, Url.TrimEnd('/') + "/api/chat") { Content = new StringContent(body, Encoding.UTF8, "application/json") };
             }
-            using var r = Client.Send(req);
+            var r = Client.Send(req);
+            if (Style != "openai" && (int)r.StatusCode == 400)
+            {
+                // models without a thinking switch may refuse "think"; ask again without it
+                r.Dispose();
+                var body = JsonSerializer.Serialize(new { model = Model, messages = msgs, stream = false, format = "json", options = new { temperature = 0, num_ctx = 8192 } });
+                r = Client.Send(new HttpRequestMessage(HttpMethod.Post, Url.TrimEnd('/') + "/api/chat") { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+            }
+            using var _r = r;
             if (!r.IsSuccessStatusCode) return null;
             using var doc = JsonDocument.Parse(r.Content.ReadAsStringAsync().GetAwaiter().GetResult());
             if (Style == "openai")

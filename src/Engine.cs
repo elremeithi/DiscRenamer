@@ -12,7 +12,13 @@ public class Row
     public string Code = "", Date = "", English = "", Japanese = "", Res = "", Suffix = "";
     public string NewName = "", Cover = "", Genre = "", Sources = "", Note = "";
     public bool CodeGuessed, AlreadyNamed, NoCode, NeedsCheck;
+    public bool Unsure;                 // not fully confirmed: ticked anyway, but shown yellow so it gets a look
+    public CoverResult Found;           // the online cover the scan found (saved at Apply)
+    public bool CoverSearched;          // the scan already searched online covers for this title
+    public string Dup = "";             // a smaller copy of a title another file already has: "dup720", "dup1080-2" …
     public bool IsDisc;                 // a DVD/Blu-ray folder: the folder is renamed, its files are not
+    public bool Verified, Learned;      // names + date backed by 2+ sources / a name learned from another title
+    public string JpHint = "", EnHint = "";
     public string DirEn = "", DirJp = "", DirName = "";
     public int ExtraIndex;              // for extra pictures: the _N number after the video's name
     public string ExistingCover;        // path of a cover image already next to the video
@@ -27,13 +33,14 @@ public class Options
     public bool DownloadCovers = true;
     public bool UpgradeCovers;
     public bool Flatten;
+    public bool PictureFolders = true;   // pictures of a release with no video: renamed and moved into a folder of their own
 }
 
 public static class Engine
 {
     public static readonly string[] VideoExt = { ".mp4", ".mkv", ".avi", ".wmv", ".m4v", ".mov", ".ts", ".flv", ".m2ts", ".iso" };
     public static readonly string[] ImageExt = { ".jpg", ".jpeg", ".png", ".webp" };
-    static readonly Regex DoneName = new(@"^\d{8} ([A-Z]{2,6}(?:-[A-Z]{2}-?|-)\d{2,5}) - ", RegexOptions.Compiled);
+    static readonly Regex DoneName = new(@"^\d{8} ([A-Z]{2,6}(?:-[A-Z]{2}-?|-)\d{2,5}[A-Z]?) - ", RegexOptions.Compiled);
 
     // ---------------------------------------------------------------- names.csv
 
@@ -46,14 +53,14 @@ public static class Engine
         foreach (var line in File.ReadAllLines(NamesFile, Encoding.UTF8).Skip(1))
         {
             var f = Csv.Split(line);
-            if (f.Count >= 2 && f[0] != "" && f[1] != "") d[f[0].Trim()] = f[1].Trim().ToLowerInvariant();
+            if (f.Count >= 2 && f[0] != "" && f[1] != "" && !Sources.Junk(f[1].Trim().ToLowerInvariant())) d[f[0].Trim()] = f[1].Trim().ToLowerInvariant();
         }
         return d;
     }
 
     public static void RememberName(string jp, string en)
     {
-        if (string.IsNullOrWhiteSpace(jp) || string.IsNullOrWhiteSpace(en) || jp.Contains(' ')) return;
+        if (string.IsNullOrWhiteSpace(jp) || string.IsNullOrWhiteSpace(en) || jp.Contains(' ') || Sources.Junk(en.Trim().ToLowerInvariant())) return;
         var d = LoadNames();
         d[jp.Trim()] = en.Trim().ToLowerInvariant();
         var sb = new StringBuilder("\"Japanese\",\"English\"\r\n");
@@ -81,6 +88,19 @@ public static class Engine
         return null;
     }
 
+    /// <summary>
+    /// The release code of a picture. Besides the usual "ENFD-5393", DMM's own picture names count as certain:
+    /// "enfd5393pl" (full jacket), "enfd5393ps" (front), "1enfd5393jp-3" (sample image).
+    /// </summary>
+    static string PicCode(string fileName)
+    {
+        var b = Path.GetFileNameWithoutExtension(fileName);
+        var c = GetCode(b);
+        if (c == null) return null;
+        if (!c.Value.Guess) return c.Value.Code;
+        return Regex.IsMatch(b.ToLowerInvariant(), @"^\d{0,3}[a-z]{2,6}\d{3,5}(pl|ps|jp-\d+)?$") ? c.Value.Code : null;
+    }
+
     static string Suffix(FileInfo f)
     {
         var k = KeywordSuffix(f.Name);
@@ -88,6 +108,9 @@ public static class Engine
         if (Regex.IsMatch(f.Name.ToLowerInvariant(), @"_mhb|hhb|_w\.") || f.Length < 300L * 1024 * 1024) return "sample";
         return "";
     }
+
+    /// <summary>"aiarty" (an Aiarty-upscaled copy) as it's written in the old name, or "": it stays at the very end of the new name.</summary>
+    public static string Aiarty(Row r) => Regex.Match(r.OldName ?? "", "aiarty", RegexOptions.IgnoreCase) is { Success: true } m ? m.Value : "";
 
     static string KeywordSuffix(string name)
     {
@@ -196,10 +219,65 @@ public static class Engine
         return "";
     }
 
+    /// <summary>
+    /// A file with no release code but "name - title" (e.g. "風友セリーヌ - Eight", "Celine Kazetomo - Megami No Sugao"):
+    /// the web is searched for the name and title, and the code mentioned most often wins. A romaji name is first
+    /// turned into the Japanese one (the name written next to it most often), since titles are listed in Japanese.
+    /// </summary>
+    static (string Code, string Jp, string En)? CodeFromNameTitle(string baseName)
+    {
+        if (!(Sources.UseYahoo || Sources.UseSearx || Sources.UseBing)) return null;
+        var b = Regex.Replace(baseName, @"[\[\(【].*?[\]\)】]|aiarty\S*|\b\d{3,4}p\b|\b(sample|special|enhanced)\b", " ", RegexOptions.IgnoreCase);
+        var parts = Regex.Split(b, @"\s+[-–—]\s+|\s*_-_\s*").Select(x => x.Trim(' ', '_', '.')).Where(x => x != "").ToList();
+        if (parts.Count < 2) return null;   // a name and a title are needed
+        var name = parts[0]; var title = string.Join(" ", parts.Skip(1));
+        var jp = JpFromName(name) == name ? name : "";
+        var en = jp == "" && Regex.IsMatch(name, @"^[A-Za-z][A-Za-z .'-]{2,40}$") ? name.ToLowerInvariant() : "";
+        if (jp == "" && en == "") return null;
+
+        var junk = new HashSet<string> { "ISBN", "ISSN", "JAN", "ASIN", "HTTP", "HTTPS", "AVI", "MP", "MKV", "WMV", "DVD", "BD", "CD", "HD", "FHD", "UHD",
+            "ID", "NO", "VOL", "PART", "PDF", "ZIP", "RAR", "JPG", "PNG", "UTF", "ISO", "GB", "MB", "KB", "SS", "PC", "TV", "FC", "COVID" };
+        var score = new Dictionary<string, int>();
+        void Count(string text)
+        {
+            foreach (Match m in Regex.Matches(text, @"(?<![A-Za-z0-9])([A-Z]{2,6})\s?-?\s?(\d{2,5})([A-Z])?(?![A-Za-z0-9])"))
+                if (!junk.Contains(m.Groups[1].Value))
+                {
+                    var c = m.Groups[1].Value + "-" + m.Groups[2].Value + m.Groups[3].Value;
+                    score[c] = score.GetValueOrDefault(c) + 1;
+                }
+        }
+        (string, int, int) Best() { var o = score.OrderByDescending(x => x.Value).ToList(); return o.Count == 0 ? ("", 0, 0) : (o[0].Key, o[0].Value, o.Count > 1 ? o[1].Value : 0); }
+
+        Count(Sources.SearchWeb(name + " " + title, name));
+        var (code, n1, n2) = Best();
+        if ((n1 < 2 || n1 == n2) && jp == "")
+        {
+            // the Japanese name: the one written right next to the romaji name most often
+            var t = Sources.SearchWeb("\"" + name + "\" DVD", name);
+            var near = new Dictionary<string, int>();
+            foreach (Match m in Regex.Matches(t, Regex.Escape(name), RegexOptions.IgnoreCase))
+            {
+                var win = t.Substring(Math.Max(0, m.Index - 25), Math.Min(t.Length, m.Index + m.Length + 25) - Math.Max(0, m.Index - 25));
+                foreach (Match k in Regex.Matches(win, @"[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}ー]{3,8}"))
+                    near[k.Value] = near.GetValueOrDefault(k.Value) + 1;
+            }
+            var top = near.OrderByDescending(x => x.Value).FirstOrDefault();
+            if (top.Value >= 3)
+            {
+                jp = top.Key;
+                Count(Sources.SearchWeb(jp + " " + title, jp));
+                (code, n1, n2) = Best();
+            }
+        }
+        if (n1 < 2 || n1 == n2) return null;
+        return (code, jp, en);
+    }
+
     static string EnFromName(string s, string code)
     {
         s = Regex.Replace(s, Regex.Escape(code), " ", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"\S*\.(com|net|pw|tv|org)\S*|\[[^\]]*\]|\d+\S*|GROUP|enhanced|special|sample|4k|fhd|uhd|bd|dvd", " ", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\S*\.(com|net|pw|tv|org|cc|me|xyz|info|asia)\S*|www\W+\w+(\W+\w{2,4}\b)?|\[[^\]]*\]|aiarty[^\s_]*|\d+\S*|GROUP|enhanced|special|sample|4k|fhd|uhd|bd|dvd", " ", RegexOptions.IgnoreCase);
         var words = Regex.Matches(s, @"(?<![A-Za-z])[A-Za-z]{2,}(?![A-Za-z])").Select(m => m.Value.ToLowerInvariant()).Where(w => !Sources.Junk(w)).ToList();
         return words.Count >= 2 ? string.Join(" ", words.Take(2)) : "";
     }
@@ -252,19 +330,102 @@ public static class Engine
 
     // ---------------------------------------------------------------- scan
 
+    /// <summary>
+    /// Other spellings of the chosen English name found for this title ("yuuki mita" next to "yuki mita"): the
+    /// shops, websites, the AI, the old file name and its folder. They're kept in the new name so nothing that
+    /// was known is lost and the file can be found by either spelling. One performer only.
+    /// </summary>
+    public static List<string> EnglishVariants(Row r)
+    {
+        var res = new List<string>();
+        var en = (r.English ?? "").Trim().ToLowerInvariant();
+        if (en == "" || r.Japanese.Contains(' ')) return res;
+        var cands = new List<string> { r.EnHint, r.DirEn };
+        if (r.Info != null) cands.AddRange(r.Info.EnSrc.Keys);
+        foreach (var c0 in cands)
+        {
+            var c = (c0 ?? "").Trim().ToLowerInvariant();
+            if (c == "" || Sources.SameEnglish(c, en) || res.Any(x => Sources.SameEnglish(x, c))) continue;
+            if (!Sources.SameEnglish(Sources.Romaji(c), Sources.Romaji(en))) continue;
+            // written in the same word order as the chosen name
+            var w = c.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (w.Length == 2 && Sources.Romaji(w[0]) != Sources.Romaji(en.Split(' ')[0])) c = w[1] + " " + w[0];
+            res.Add(c);
+        }
+        return res;
+    }
+
     public static string NewBase(Row r)
     {
-        var name = string.Join(" ", new[] { r.English, r.Japanese }.Where(x => !string.IsNullOrWhiteSpace(x)));
-        var b = $"{r.Date} {r.Code} - {name} {(r.Res != "" ? r.Res + "p" : "")} {r.Suffix}";
+        // a cover is named exactly like its video
+        var v = r.Type == "cover" && r.Video != null ? r.Video : r;
+        var alt = EnglishVariants(v);
+        var english = alt.Count == 0 ? r.English : $"{r.English} ({string.Join(", ", alt)})";
+        var name = string.Join(" ", new[] { english, r.Japanese }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        var b = $"{r.Date} {r.Code} - {name} {(r.Res != "" ? r.Res + "p" : "")} {r.Suffix} {v.Dup} {Aiarty(v)}";
         b = Regex.Replace(b, @"\s+", " ").Trim();
         return Regex.Replace(b, @"[\\/:*?""<>|]", "");
     }
 
+    /// <summary>
+    /// The 2-source check: each performer's Japanese and English name must be backed by at least two separate
+    /// sources (shops, websites in the search results, the file or folder name, your names list), and the date by a
+    /// shop or two websites. The Note column lists what backs each name.
+    /// </summary>
+    static void Verify(Row r, Dictionary<string, string> learned)
+    {
+        var info = r.Info;
+        if (info == null) return;
+        var names = LoadNames();
+        var pairs = new List<(string Jp, string En)>();
+        var jps = r.Japanese.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (jps.Length > 1)
+            foreach (var j in jps)
+            {
+                var c = info.Cast.FirstOrDefault(x => x.Jp == j);
+                pairs.Add((j, names.TryGetValue(j, out var n) ? n : c.En ?? ""));
+            }
+        else pairs.Add((r.Japanese, r.English));
+
+        bool ok = true;
+        var parts = new List<string>();
+        foreach (var (j, e) in pairs)
+        {
+            var (js, es) = Sources.NameSupport(info, j, e, r.JpHint, r.EnHint, names);
+            if (r.DirJp != "" && r.DirJp == j) js.Add("folder name");
+            if (r.DirEn != "" && Sources.SameEnglish(r.DirEn, e)) es.Add("folder name");
+            if (r.Learned && j != "" && learned.TryGetValue(j, out var le) && Sources.SameEnglish(le, e)) es.Add("another title in this scan");
+            if (j == "" || e == "" || js.Count < 2 || es.Count < 2) ok = false;
+            parts.Add($"{(j == "" ? "?" : j)} [{string.Join(", ", js)}] / {(e == "" ? "?" : e)} [{string.Join(", ", es)}]");
+        }
+        bool dateOk = Sources.DateVerified(info, r.Date);
+        r.Verified = ok && dateOk;
+        r.Note += (ok ? "names confirmed by 2+ sources: " : "names need a 2nd source - check: ") + string.Join("; ", parts) + "; ";
+        if (!dateOk) r.Note += r.Date == "" ? "no release date found; " : "date found on only one website - check; ";
+    }
+
     public static bool Ready(Row r) =>
-        Regex.IsMatch(r.Date ?? "", @"^\d{8}$") && r.Code != "" && r.Japanese != "" && r.English != "" && r.Res != "";
+        r.Type == "reorder" ||
+        Regex.IsMatch(r.Date ?? "", @"^\d{8}$") && r.Code != "" && r.Japanese != "" && r.English != "" && (r.Res != "" || r.Type == "pictures");
+
+    /// <summary>
+    /// The folder a picture-only release goes into ("20110120 ENFD-5393 - names"): next to the main picture, or in
+    /// the top folder when merging.
+    /// </summary>
+    public static string PictureFolder(Row r, string root, Options opt)
+    {
+        var lead = r.Video ?? r;
+        return Path.Combine(opt.Flatten ? root.TrimEnd('\\') : Path.GetDirectoryName(lead.FullPath), NewBase(lead));
+    }
 
     public static void Refresh(Row r)
     {
+        if (r.Type == "pictures")
+        {
+            // the main picture is named like its folder, the others _1, _2 …
+            r.NewName = r.Video == null ? NewBase(r) + r.Ext : NewBase(r.Video) + "_" + r.ExtraIndex + r.Ext;
+            return;
+        }
         if (r.Type == "extra")
         {
             var vb = r.Video.AlreadyNamed ? Path.GetFileNameWithoutExtension(r.Video.OldName) : NewBase(r.Video);
@@ -307,7 +468,7 @@ public static class Engine
             if (done.Success)
             {
                 r.AlreadyNamed = true; r.Code = done.Groups[1].Value; r.NewName = v.Name;
-                var sm = Regex.Match(v.Base, @"\d+p (special|enhanced|sample)$");
+                var sm = Regex.Match(v.Base, @"\d+p (special|enhanced|sample)( |$)");
                 if (sm.Success) r.Suffix = sm.Groups[1].Value;
                 var coverDir = (v.IsDisc ? v.Full : v.Dir).TrimEnd('\\');
                 var same = images.FirstOrDefault(im => string.Equals(im.DirectoryName.TrimEnd('\\'), coverDir, StringComparison.OrdinalIgnoreCase) && Path.GetFileNameWithoutExtension(im.Name) == v.Base);
@@ -316,15 +477,37 @@ public static class Engine
                 continue;
             }
             var c = GetCode(v.Base) ?? GetCode(v.DirName);
+            (string Code, string Jp, string En)? byName = null;
+            if (c == null)
+            {
+                progress($"Looking up {i} of {items.Count}: {v.Name} (searching the web for the name and title)");
+                byName = CodeFromNameTitle(v.Base);
+                if (byName != null) c = (byName.Value.Code, true);
+            }
             if (c == null) { r.NoCode = true; r.Note = v.IsDisc ? "disc folder without a release code in its name" : "no release code in name"; continue; }
             r.Code = c.Value.Code; r.CodeGuessed = c.Value.Guess;
             var h = v.IsDisc ? DiscHeight(v.Full) : Height(v.Full);
             r.Res = h > 0 ? h.ToString() : "";
             r.Suffix = v.IsDisc ? KeywordSuffix(v.Name) : Suffix(v.File);
             if (v.IsDisc) r.Note += "disc folder: the folder is renamed, its files are kept as they are; ";
-            var jpHint = JpFromName(v.Name);
-            var info = Sources.Lookup(r.Code, jpHint);
+            var jpHint = byName?.Jp is { Length: > 0 } bj ? bj : JpFromName(v.Name);
+            var enHint = byName?.En is { Length: > 0 } be ? be : EnFromName(v.Base, r.Code);
+            // the names in the file name count as one source; the lookup searches until a second source agrees
+            var info = Sources.Lookup(r.Code, jpHint, enHint);
+            if (byName != null)
+            {
+                // the code came from a web search: the release must list the same person
+                var people = info.Cast.Where(x => x.Jp != "" || x.En != "").ToList();
+                bool same = people.Any(x => (jpHint != "" && x.Jp == jpHint) || (enHint != "" && x.En != "" && Sources.Romaji(x.En) == Sources.Romaji(enHint)));
+                if (people.Count > 0 && !same)
+                {
+                    r.Code = ""; r.CodeGuessed = false; r.NoCode = true; r.Res = ""; r.Suffix = ""; r.Note = $"no release code in name; the web suggested {c.Value.Code}, but its cast is someone else";
+                    continue;
+                }
+                r.Note += $"no code in the name: {r.Code} found by searching the web for the name and title - check; ";
+            }
             r.Info = info;
+            r.JpHint = jpHint; r.EnHint = enHint;
             r.Date = info.Date; r.Genre = info.Genre; r.Sources = string.Join(", ", info.Sources.Distinct());
             var cast = info.Cast.Where(x => x.Jp != "" || x.En != "").ToList();
             if (cast.Count > 0)
@@ -339,21 +522,25 @@ public static class Engine
             var jpDir = JpFromName(dirName);
             var enFile = EnFromName(baseName, r.Code);
             var enDir = EnFromName(dirName, r.Code);
-            if (r.Japanese == "" && jpHint != "") { r.Japanese = jpHint; r.Note += "Japanese name taken from file name; "; r.NeedsCheck = true; }
-            if (r.Japanese == "" && jpDir != "") { r.Japanese = jpDir; r.Note += "Japanese name taken from folder name; "; r.NeedsCheck = true; }
+            // names from the file/folder are only a starting point: the 2-source check below decides if they hold
+            if (r.Japanese == "" && jpHint != "") { r.Japanese = jpHint; r.Note += "Japanese name taken from file name; "; }
+            if (r.Japanese == "" && jpDir != "") { r.Japanese = jpDir; r.Note += "Japanese name taken from folder name; "; }
             if (r.English == "" && r.Japanese != "" && names.TryGetValue(r.Japanese, out var known)) r.English = known;
-            if (r.English == "" && enFile != "") { r.English = enFile; r.Note += "English name taken from file name; "; r.NeedsCheck = true; }
+            if (r.English == "" && enFile != "") { r.English = enFile; r.Note += "English name taken from file name; "; }
             // the folder's English name is only used when we have no Japanese name from the web (else it may belong to someone else)
             if (r.English == "" && enDir != "" && (r.Japanese == "" || r.Note.Contains("Japanese name taken from")))
-            { r.English = enDir; r.Note += "English name taken from folder name; "; r.NeedsCheck = true; }
+            { r.English = enDir; r.Note += "English name taken from folder name; "; }
             if (r.Japanese == "" && r.English != "")
             {
                 var jpKnown = names.FirstOrDefault(kv => kv.Value == r.English).Key;
                 if (!string.IsNullOrEmpty(jpKnown)) r.Japanese = jpKnown;
             }
             r.DirEn = enDir; r.DirJp = jpDir; r.DirName = dirName;
-            if (info.FromSearch) r.Note += $"web search ({info.SearchNote}) - check, then tick; ";
-            else if (!info.Found) r.Note += "not found online - check date/names; ";
+            if (info.AiNote != "") r.Note += info.AiNote + "; ";
+            if (info.AiDisagrees) r.NeedsCheck = true;
+            if (info.FromSearch) r.Note += $"web search ({info.SearchNote}); ";
+            else if (Web.Offline) r.Note += "couldn't connect to the internet - a VPN, firewall or security app may be blocking DiscRenamer; ";
+            else if (!info.Found && info.Snippets.Count == 0) r.Note += "not found online - check date/names; ";
             if (r.Res == "") r.Note += "resolution unknown; ";
             if (r.CodeGuessed) r.Note += "code guessed from name; ";
             if (r.Suffix != "") r.Note += $"marked '{r.Suffix}' - clear it if wrong; ";
@@ -366,11 +553,11 @@ public static class Engine
             if (!learned.ContainsKey(x.Japanese)) learned[x.Japanese] = x.English;
         foreach (var x in rows.Where(x => x.Type == "video" && !x.AlreadyNamed && !x.NoCode))
         {
-            if (x.English == "" && x.Japanese != "" && learned.TryGetValue(x.Japanese, out var en)) { x.English = en; x.Note += "English name learned from another title in this scan; "; }
+            if (x.English == "" && x.Japanese != "" && learned.TryGetValue(x.Japanese, out var en)) { x.English = en; x.Note += "English name learned from another title in this scan; "; x.Learned = true; }
             if (x.Japanese == "" && x.English != "")
             {
                 var j = learned.FirstOrDefault(kv => kv.Value == x.English).Key;
-                if (!string.IsNullOrEmpty(j)) { x.Japanese = j; x.Note += "Japanese name learned from another title in this scan; "; }
+                if (!string.IsNullOrEmpty(j)) { x.Japanese = j; x.Note += "Japanese name learned from another title in this scan; "; x.Learned = true; }
             }
             // the folder is named after someone other than the online data says: worth a look
             var dirPerson = x.DirEn != "" ? x.DirEn : x.DirJp;
@@ -379,20 +566,27 @@ public static class Engine
                              || (x.DirEn != "" && x.Japanese != "" && learned.TryGetValue(x.Japanese, out var le) && le.Contains(x.DirEn));
             if (dirPerson != "" && (x.English != "" || x.Japanese != "") && !sameAsDir && !x.Note.Contains("folder name"))
             { x.Note += $"folder is named '{x.DirName}' but this title lists {x.English} {x.Japanese} - check; "; x.NeedsCheck = true; }
+            Verify(x, learned);
         }
 
+        MarkDuplicates(root, rows, opt);
+
         // cover images that belong to a video
-        foreach (var im in images)
+        // the DVD cover is the main picture: full jacket or front cover first, never a screenshot sheet
+        // (only pictures named after a release are looked at, so big screenshot folders cost nothing)
+        int CoverOrder(FileInfo im) => PicCode(im.Name) != null ? (int)Covers.KindOf(im.FullName) : 9;
+        foreach (var im in images.OrderBy(CoverOrder).ThenBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
         {
             if (DoneName.IsMatch(im.Name)) continue;
             var rel = Rel(im);
-            if (Regex.IsMatch(im.Name, @"\.s\.|screenshot|^\d+\.|-\d{2}\.|-pl\.|capture", RegexOptions.IgnoreCase) || rel.Contains("screenshots", StringComparison.OrdinalIgnoreCase)) continue;
-            var c = GetCode(Path.GetFileNameWithoutExtension(im.Name));
-            if (c == null || c.Value.Guess) continue;
-            var vids = rows.Where(x => x.Type == "video" && x.Code == c.Value.Code && !x.AlreadyNamed).ToList();
-            var main = vids.Where(x => x.Suffix == "").OrderBy(x => x.Folder == rel ? 0 : 1).Concat(vids).FirstOrDefault();
+            if (Regex.IsMatch(im.Name, @"\.s\.|screenshot|^\d+\.|-\d{2}\.|capture", RegexOptions.IgnoreCase) || rel.Contains("screenshots", StringComparison.OrdinalIgnoreCase)) continue;
+            var pc = PicCode(im.Name);
+            if (pc == null) continue;
+            if (Covers.KindOf(im.FullName) == Covers.Kind.Screenshots) continue;   // goes with the extra pictures instead
+            var vids = rows.Where(x => x.Type == "video" && x.Code == pc && !x.AlreadyNamed).ToList();
+            var main = vids.Where(x => x.Suffix == "" && x.Dup == "").OrderBy(x => x.Folder == rel ? 0 : 1).Concat(vids).FirstOrDefault();
             if (main == null || main.CoverRow != null) continue;   // photo sets, extra images: left alone
-            var r = new Row { Type = "cover", Folder = rel, OldName = im.Name, FullPath = im.FullName, Ext = im.Extension, Code = c.Value.Code,
+            var r = new Row { Type = "cover", Folder = rel, OldName = im.Name, FullPath = im.FullName, Ext = im.Extension, Code = pc,
                 Date = main.Date, English = main.English, Japanese = main.Japanese, Res = main.Res, Suffix = main.Suffix, Genre = main.Genre,
                 Video = main, Note = "cover for " + main.OldName };
             main.CoverRow = r; main.ExistingCover = im.FullName;
@@ -404,9 +598,11 @@ public static class Engine
         var taken = new HashSet<string>(rows.Where(x => x.Type == "cover").Select(x => x.FullPath), StringComparer.OrdinalIgnoreCase);
         foreach (var v in rows.Where(x => x.Type == "video" && x.ExistingCover != null)) taken.Add(v.ExistingCover);
         var extras = new Dictionary<Row, List<FileInfo>>();
-        foreach (var im in images.OrderBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
+        // numbered in this order: back cover, other pictures, then screenshot sheets
+        foreach (var im in images.Where(x => !taken.Contains(x.FullName) && !DoneName.IsMatch(x.Name))
+                     .OrderBy(x => GetCode(Path.GetFileNameWithoutExtension(x.Name)) != null ? (int)Covers.KindOf(x.FullName) : (int)Covers.Kind.Screenshots)
+                     .ThenBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
         {
-            if (taken.Contains(im.FullName) || DoneName.IsMatch(im.Name)) continue;
             var bn = Path.GetFileNameWithoutExtension(im.Name);
             var code = GetCode(bn)?.Code;
             if (code == null && im.Directory.Name.Equals("screenshots", StringComparison.OrdinalIgnoreCase) && im.Directory.Parent != null)
@@ -418,7 +614,7 @@ public static class Engine
             // a picture that says special / enhanced / sample belongs to that version of the video
             var lower = im.Name.ToLowerInvariant();
             var want = lower.Contains("special") || Regex.IsMatch(lower, @"[-_]sp[-_.]") ? "special" : lower.Contains("enhanc") ? "enhanced" : lower.Contains("sample") ? "sample" : "";
-            var main = vids.OrderBy(x => x.Suffix == want ? 0 : 1)
+            var main = vids.OrderBy(x => x.Suffix == want ? 0 : 1).ThenBy(x => x.Dup == "" ? 0 : 1)
                            .ThenBy(x => x.Folder == rel || rel.StartsWith(x.Folder + "\\") ? 0 : 1).First();
             if (!extras.TryGetValue(main, out var list)) extras[main] = list = new List<FileInfo>();
             list.Add(im);
@@ -441,8 +637,84 @@ public static class Engine
                     Video = v, ExtraIndex = next++, Note = "extra picture for " + v.OldName });
         }
 
+        // pictures of a release that has no video here (a cover, screenshots …): the release is looked up and named
+        // like a title, and at Apply its pictures go into a new folder of that name. The biggest picture is the main
+        // one (named like the folder), the others get _1, _2 …
+        var usedPics = new HashSet<string>(rows.Where(x => x.Type is "cover" or "extra").Select(x => x.FullPath), StringComparer.OrdinalIgnoreCase);
+        foreach (var v in rows.Where(x => x.ExistingCover != null)) usedPics.Add(v.ExistingCover);
+        var lone = new Dictionary<string, List<FileInfo>>();
+        if (opt.PictureFolders) foreach (var im in images.OrderBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (usedPics.Contains(im.FullName) || InDisc(im.FullName) || DoneName.IsMatch(im.Name) || DoneName.IsMatch(im.Directory.Name)) continue;
+            var code = PicCode(im.Name);
+            if (code == null && im.Directory.Name.Equals("screenshots", StringComparison.OrdinalIgnoreCase) && im.Directory.Parent != null)
+                code = GetCode(im.Directory.Parent.Name)?.Code;
+            if (code == null || rows.Any(x => x.Type == "video" && x.Code == code)) continue;
+            if (!lone.TryGetValue(code, out var list)) lone[code] = list = new List<FileInfo>();
+            list.Add(im);
+        }
+        foreach (var (code, pics) in lone)
+        {
+            ct.ThrowIfCancellationRequested();
+            progress("Looking up pictures of " + code);
+            long Area(FileInfo f) { var s = Covers.MeasureFile(f.FullName); return s == null ? 0 : (long)s.Value.Width * s.Value.Height; }
+            // the DVD cover first (full jacket or front), then the back, other pictures, screenshot sheets; biggest first within each
+            var ordered = pics.OrderBy(f => (int)Covers.KindOf(f.FullName)).ThenByDescending(Area).ToList();
+            var first = ordered[0];
+            var jpHint = JpFromName(first.Name); var enHint = EnFromName(Path.GetFileNameWithoutExtension(first.Name), code);
+            var info = Sources.Lookup(code, jpHint, enHint);
+            var lead = new Row { Type = "pictures", Folder = Rel(first), OldName = first.Name, FullPath = first.FullName, Ext = first.Extension, Code = code,
+                Date = info.Date, Genre = info.Genre, Sources = string.Join(", ", info.Sources.Distinct()), Info = info, JpHint = jpHint, EnHint = enHint };
+            var cast = info.Cast.Where(x => x.Jp != "" || x.En != "").ToList();
+            if (cast.Count > 0)
+            {
+                lead.Japanese = string.Join(" ", cast.Select(x => x.Jp).Where(x => x != ""));
+                var en = cast.Select(x => x.Jp != "" && names.TryGetValue(x.Jp, out var n) ? n : x.En).ToList();
+                if (en.All(e => e != "")) lead.English = string.Join(" ", en);
+            }
+            if (lead.Japanese == "" && jpHint != "") lead.Japanese = jpHint;
+            if (lead.English == "" && lead.Japanese != "" && names.TryGetValue(lead.Japanese, out var known)) lead.English = known;
+            if (lead.English == "" && enHint != "") lead.English = enHint;
+            lead.Note = $"no video of {code} here: its {pics.Count} picture(s) go into a new folder named like the release; ";
+            if (info.FromSearch) lead.Note += $"web search ({info.SearchNote}); ";
+            Verify(lead, learned);
+            rows.Add(lead);
+            int k = 1;
+            foreach (var im in ordered.Skip(1))
+                rows.Add(new Row { Type = "pictures", Folder = Rel(im), OldName = im.Name, FullPath = im.FullName, Ext = im.Extension, Code = code,
+                    Date = lead.Date, English = lead.English, Japanese = lead.Japanese, Genre = lead.Genre, Video = lead, ExtraIndex = k++,
+                    Note = "picture of " + code + ", goes with " + first.Name });
+        }
+
+        // pictures renamed earlier ("… 480p.jpg", "… 480p_1.jpg" …): if a screenshot sheet holds the main name and the
+        // DVD cover is one of the numbered ones, the names are swapped round so the cover is first again
+        foreach (var g in images.Where(im => DoneName.IsMatch(im.Name))
+                     .Select(im => (im, m: Regex.Match(Path.GetFileNameWithoutExtension(im.Name), @"^(.*?)(?:_(\d+))?$")))
+                     .GroupBy(x => (x.im.DirectoryName + "\\" + x.m.Groups[1].Value).ToLowerInvariant()))
+        {
+            var set = g.Select(x => (x.im, Index: x.m.Groups[2].Success ? int.Parse(x.m.Groups[2].Value) : 0, Base: x.m.Groups[1].Value)).ToList();
+            if (set.Count < 2 || set.Select(x => x.Index).Distinct().Count() != set.Count) continue;
+            ct.ThrowIfCancellationRequested();
+            // same slots as now, filled cover first; pictures of the same kind keep their order
+            var slots = set.Select(x => x.Index).OrderBy(i => i).ToList();
+            var want = set.OrderBy(x => (int)Covers.KindOf(x.im.FullName)).ThenBy(x => x.Index).ToList();
+            if (want.Select(x => x.Index).SequenceEqual(slots)) continue;
+            progress("Putting the cover first for " + set[0].Base);
+            for (int s = 0; s < want.Count; s++)
+            {
+                var (im, idx, bas) = want[s];
+                var newName = bas + (slots[s] == 0 ? "" : "_" + slots[s]) + im.Extension;
+                if (newName.Equals(im.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                var kind = Covers.KindOf(im.FullName);
+                rows.Add(new Row { Type = "reorder", Folder = Rel(im), OldName = im.Name, NewName = newName, FullPath = im.FullName, Ext = im.Extension,
+                    Code = DoneName.Match(im.Name).Groups[1].Value,
+                    Note = (slots[s] == 0 ? $"the {kind.ToString().ToLowerInvariant()} becomes the main picture" : $"{kind.ToString().ToLowerInvariant()} moves to number {slots[s]}") + "; " });
+            }
+        }
+
         foreach (var r in rows)
         {
+            if (r.Type == "reorder") { r.Apply = true; continue; }
             Refresh(r);
             if (r.Type == "video" && !r.NoCode)
             {
@@ -451,17 +723,83 @@ public static class Engine
             }
             if (r.AlreadyNamed) r.Apply = r.Cover == "find online" || r.Cover == "upgrade if bigger";
             else if (r.Type == "extra") r.Apply = r.Video.AlreadyNamed || r.Video.Apply;
-            else if (!r.NoCode) r.Apply = Ready(r) && !(r.Info?.FromSearch ?? false) && !(r.Video?.Info?.FromSearch ?? false)
-                                          && !r.NeedsCheck && !(r.Video?.NeedsCheck ?? false);
+            else if (r.Type == "cover") r.Apply = r.Video.Apply;
+            // every title is ticked; one that isn't complete, or whose names and date aren't backed by two separate
+            // sources, is shown yellow so it gets a look. Rows still missing a date, name or resolution are skipped at Apply.
+            else if (!r.NoCode) { r.Unsure = !(Ready(r) && r.Verified && !r.NeedsCheck); r.Apply = true; }
+        }
+        foreach (var r in rows.Where(x => x.Type is "cover" or "extra" or "pictures" && x.Video != null)) r.Unsure = r.Video.Unsure;
+
+        // covers are found now, during the scan, so the table shows what Apply will save; Apply only writes them
+        if (opt.DownloadCovers || opt.UpgradeCovers)
+        {
+            var todo = rows.Where(r => r.Type == "video" && !r.NoCode && r.Code != "" && r.Cover is "find online" or "upgrade if bigger" && (r.AlreadyNamed || Ready(r))).ToList();
+            int k = 0;
+            foreach (var r in todo)
+            {
+                ct.ThrowIfCancellationRequested();
+                k++; progress($"Finding cover {k} of {todo.Count}: {r.Code}");
+                var best = Covers.Find(r.Code, r.Info ?? Sources.Lookup(r.Code, ""));
+                r.Found = best; r.CoverSearched = true;
+                if (r.Cover == "find online") r.Cover = best == null ? "none found online" : "found: " + best.Description;
+                else
+                {
+                    var sz = r.ExistingCover != null ? Covers.MeasureFile(r.ExistingCover) : null;
+                    bool bigger = best != null && sz != null && (long)sz.Value.Width * sz.Value.Height < best.Area;
+                    r.Cover = bigger ? $"replace with bigger: {best.Description}" : "has cover (none bigger online)";
+                    if (!bigger) r.Found = null;
+                }
+                if (r.AlreadyNamed) r.Apply = r.Found != null;   // nothing to do for it otherwise
+            }
         }
         CheckClashes(rows);
         return rows;
     }
 
+    /// <summary>
+    /// Files of the same title (same code and suffix, in the same folder, or anywhere when merging into the top
+    /// folder) are copies of one title: the biggest is the main one, the others get "dup" + their resolution at the end of the
+    /// name ("dup720"), and a number if that's taken too ("dup720-2"). A file already renamed stays the main one.
+    /// </summary>
+    static void MarkDuplicates(string root, List<Row> rows, Options opt)
+    {
+        var vids = rows.Where(x => x.Type == "video" && !x.NoCode && x.Code != "").ToList();
+        // the same title: same release code and suffix (sample / special …), whatever the resolution
+        string Key(Row x)
+        {
+            var dir = opt.Flatten ? root : Path.GetDirectoryName(x.FullPath.TrimEnd('\\'));
+            return (dir + "|" + x.Code + "|" + x.Suffix + "|" + Aiarty(x)).ToLowerInvariant();   // an Aiarty upscale isn't a duplicate of the original
+        }
+        foreach (var g in vids.GroupBy(Key).Where(g => g.Count() > 1))
+        {
+            var ordered = g.OrderBy(x => x.AlreadyNamed ? 0 : 1).ThenByDescending(SizeOf).ToList();
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var main = ordered[0];
+            foreach (var x in ordered.Skip(1).Where(x => !x.AlreadyNamed))
+            {
+                var tag = "dup" + x.Res;
+                for (int n = 2; !used.Add(tag); n++) tag = "dup" + x.Res + "-" + n;
+                x.Dup = tag;
+                x.Note += $"same title as the bigger {main.OldName} ({SizeOf(main) / 1048576:N0} MB vs {SizeOf(x) / 1048576:N0} MB) - marked {tag}; ";
+            }
+            main.Note += $"biggest of {g.Count()} copies - kept as the main one; ";
+        }
+    }
+
+    static long SizeOf(Row r)
+    {
+        try
+        {
+            if (r.IsDisc) return new DirectoryInfo(r.FullPath).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length);
+            return new FileInfo(r.FullPath).Length;
+        }
+        catch { return 0; }
+    }
+
     public static void CheckClashes(List<Row> rows)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var r in rows.Where(x => x.Apply && !x.AlreadyNamed))
+        foreach (var r in rows.Where(x => x.Apply && !x.AlreadyNamed && x.Type != "reorder"))   // reordered pictures swap names among themselves
         {
             var dir = Path.GetDirectoryName(r.FullPath);
             var key = Path.Combine(dir, r.NewName);
@@ -478,13 +816,64 @@ public static class Engine
         var log = new List<string[]>();
         void Log(string a, string from, string to, string src, string res) => log.Add(new[] { a, from, to, src, res });
 
-        var todo = rows.Where(x => x.Apply && !x.AlreadyNamed && !x.NoCode && x.NewName != "" && x.NewName != x.OldName).ToList();
+        // folders that hold real files now: only these may be removed after merging, once this run has emptied them.
+        // Folders that are already empty (or hold only Thumbs.db / desktop.ini / shortcuts) are someone's own
+        // structure (pics\, B1\A9\ …) and are left exactly as they are.
+        var hadFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (opt.Flatten)
+            foreach (var f in new DirectoryInfo(root).EnumerateFiles("*", SearchOption.AllDirectories))
+            {
+                if (FolderJunk(f) != null) continue;
+                for (var d = f.Directory; d != null && !d.FullName.TrimEnd('\\').Equals(root, StringComparison.OrdinalIgnoreCase); d = d.Parent)
+                    if (!hadFiles.Add(d.FullName.TrimEnd('\\'))) break;
+            }
+
+        // every row is ticked after a scan, so anything still missing a date, name or resolution is skipped here
+        foreach (var r in rows.Where(x => x.Apply && !x.AlreadyNamed && !x.NoCode && !Ready(x)))
+        { r.Apply = false; Log("skipped", r.FullPath, "", "", "missing date/name/resolution"); }
+        // pictures renamed earlier that swap names (cover first): through a temporary name, so no name is ever taken
+        var swaps = rows.Where(x => x.Apply && x.Type == "reorder").ToList();
+        var parked = new List<(Row r, string tmp)>();
+        foreach (var r in swaps)
+        {
+            var tmp = Path.Combine(Path.GetDirectoryName(r.FullPath), "_reorder-" + Guid.NewGuid().ToString("N")[..8] + r.Ext);
+            try { File.Move(r.FullPath, tmp); Log("rename", r.FullPath, tmp, "", "ok"); parked.Add((r, tmp)); }
+            catch (Exception e) { Log("rename", r.FullPath, tmp, "", "error: " + e.Message); }
+        }
+        foreach (var (r, tmp) in parked)
+        {
+            var dest = Path.Combine(Path.GetDirectoryName(r.FullPath), r.NewName);
+            progress("Renaming " + r.OldName);
+            try
+            {
+                if (File.Exists(dest)) throw new IOException("name already used");
+                File.Move(tmp, dest); r.DonePath = dest; Log("rename", tmp, dest, "", "ok");
+            }
+            catch (Exception e)
+            {
+                // put it back under its old name rather than leave a temporary name behind
+                try { File.Move(tmp, r.FullPath); Log("rename", tmp, r.FullPath, "", "ok"); } catch { }
+                Log("rename", r.FullPath, dest, "", "error: " + e.Message);
+            }
+        }
+
+        var todo = rows.Where(x => x.Apply && !x.AlreadyNamed && !x.NoCode && x.Type != "reorder" && x.NewName != "" && x.NewName != x.OldName).ToList();
         // pictures inside a disc folder are renamed before the folder itself, because their paths change with it
         todo = todo.Where(x => x.Video?.IsDisc == true).Concat(todo.Where(x => x.Video?.IsDisc != true)).ToList();
         foreach (var r in todo)
         {
             bool insideDisc = r.Video?.IsDisc == true;
             var dir = opt.Flatten && !insideDisc ? root : Path.GetDirectoryName(r.FullPath);
+            if (r.Type == "pictures")
+            {
+                // pictures of a release with no video: into a folder named like the release
+                dir = PictureFolder(r, root, opt);
+                if (!Directory.Exists(dir))
+                {
+                    try { Directory.CreateDirectory(dir); Log("mkdir", "", dir, "", "ok"); }
+                    catch (Exception e) { Log("mkdir", "", dir, "", "error: " + e.Message); continue; }
+                }
+            }
             var dest = Path.Combine(dir, r.NewName);
             progress("Renaming " + r.OldName);
             // an extra picture follows its video: if the video could not be renamed, leave the picture alone too
@@ -518,9 +907,9 @@ public static class Engine
                 bool has = v.ExistingCover != null && File.Exists(v.ExistingCover);
                 if (has && !opt.UpgradeCovers) continue;
                 if (!has && !opt.DownloadCovers) continue;
-                progress("Finding cover for " + v.Code);
-                var info = v.Info ?? Sources.Lookup(v.Code, "");
-                var best = Covers.Find(v.Code, info);
+                if (v.CoverSearched && v.Found == null) { if (!has) Log("cover", "", "", "", "skipped: no cover found for " + v.Code); continue; }
+                if (!v.CoverSearched) progress("Finding cover for " + v.Code);   // only when the scan didn't (e.g. a row you completed by hand)
+                var best = v.CoverSearched ? v.Found : Covers.Find(v.Code, v.Info ?? Sources.Lookup(v.Code, ""));
                 // a disc's cover goes inside its folder, named like the folder, so the title stays together
                 var dest = v.IsDisc
                     ? Path.Combine(v.DonePath, Path.GetFileName(v.DonePath.TrimEnd('\\')) + best?.Ext)
@@ -550,8 +939,14 @@ public static class Engine
         if (opt.Flatten)
         {
             progress("Moving remaining files to the top folder");
-            // DVD/Blu-ray folders are moved up whole; nothing inside them is moved, deleted or flattened
+            // DVD/Blu-ray folders are moved up whole; nothing inside them is moved, deleted or flattened.
+            // So are the folders of picture-only releases ("20110120 ENFD-5393 - names", no video inside).
             var discNow = FindDiscFolders(root);
+            foreach (var d in new DirectoryInfo(root).EnumerateDirectories("*", SearchOption.AllDirectories))
+                if (DoneName.IsMatch(d.Name) && !discNow.Any(x => d.FullName.StartsWith(x, StringComparison.OrdinalIgnoreCase))
+                    && !d.EnumerateFiles("*", SearchOption.AllDirectories).Any(f => VideoExt.Contains(f.Extension.ToLowerInvariant())))
+                    discNow.Add(d.FullName.TrimEnd('\\'));
+            discNow = discNow.Where(t => !discNow.Any(o => t.StartsWith(o + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
             for (int k = 0; k < discNow.Count; k++)
             {
                 var d = discNow[k];
@@ -568,7 +963,7 @@ public static class Engine
                 // Windows' thumbnail cache and internet shortcuts are deleted instead of moved, so their folder can go
                 if (FolderJunk(f) is string what)
                 {
-                    if (DeleteThumbs(f)) Log("delete", f.FullName, "", what, "ok");
+                    if (hadFiles.Contains(f.DirectoryName.TrimEnd('\\')) && DeleteThumbs(f)) Log("delete", f.FullName, "", what, "ok");
                     continue;
                 }
                 var dest = Path.Combine(root, f.Name);
@@ -580,6 +975,7 @@ public static class Engine
             {
                 if (d.Name == "_replaced-covers") continue;
                 if (InDiscNow(d.FullName)) continue;   // e.g. an empty AUDIO_TS belongs to the DVD and must stay
+                if (!hadFiles.Contains(d.FullName.TrimEnd('\\'))) continue;   // was already empty before this run: not ours to remove
                 try
                 {
                     // a folder holding nothing but Thumbs.db / internet shortcuts counts as empty
@@ -658,6 +1054,9 @@ public static class Engine
                         Directory.Move(to, from); n++; break;
                     case "cover": File.Delete(to); n++; break;
                     case "rmdir": Directory.CreateDirectory(from); break;
+                    case "mkdir":   // a folder made for a picture-only release: removed again once it's empty
+                        if (Directory.Exists(to) && !Directory.EnumerateFileSystemEntries(to).Any()) { Directory.Delete(to); n++; }
+                        break;
                 }
             }
             catch { fail++; }

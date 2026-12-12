@@ -19,11 +19,12 @@ static class Program
             if (d.RootElement.TryGetProperty("UseSearx", out var s)) Sources.UseSearx = s.GetBoolean();
             if (d.RootElement.TryGetProperty("UseBing", out var g)) Sources.UseBing = g.GetBoolean();
             if (d.RootElement.TryGetProperty("SearxUrl", out var u) && !string.IsNullOrWhiteSpace(u.GetString())) Sources.SearxUrl = u.GetString();
-            if (d.RootElement.TryGetProperty("AiMode", out var mo) && mo.GetString() is "off" or "ratelimited" or "unsure") Ai.Mode = mo.GetString();
+            if (d.RootElement.TryGetProperty("AiMode", out var mo) && mo.GetString() is "off" or "ratelimited" or "unsure" or "always") Ai.Mode = mo.GetString();
             else if (d.RootElement.TryGetProperty("AiEnabled", out var ae) && ae.GetBoolean()) Ai.Mode = "unsure";   // settings from the earlier version
             if (d.RootElement.TryGetProperty("AiStyle", out var ast) && ast.GetString() is "ollama" or "openai") Ai.Style = ast.GetString();
             if (d.RootElement.TryGetProperty("AiUrl", out var au) && !string.IsNullOrWhiteSpace(au.GetString())) Ai.Url = au.GetString();
-            if (d.RootElement.TryGetProperty("AiModel", out var am) && !string.IsNullOrWhiteSpace(am.GetString())) Ai.Model = am.GetString();
+            if (d.RootElement.TryGetProperty("AiModel", out var am) && !string.IsNullOrWhiteSpace(am.GetString()))
+                Ai.Model = am.GetString() == "qwen2.5:7b" ? Ai.DefaultModel : am.GetString();   // the earlier default moves up to the newer model
             if (d.RootElement.TryGetProperty("AiKey", out var ak)) Ai.Key = ak.GetString() ?? "";
         }
         catch { }
@@ -53,13 +54,16 @@ static class Program
         Shortcut.SetAppId();      // must happen before the first window, so the taskbar groups it with the pinned shortcut
         Shortcut.Ensure();
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm(args.Length > 0 ? args[0] : ""));
+        // a folder dropped on the exe arrives as the first argument; a dropped file means its folder
+        var start = args.Length > 0 ? args[0].Trim('"') : "";
+        if (start != "" && File.Exists(start)) start = Path.GetDirectoryName(start);
+        Application.Run(new MainForm(start));
         return 0;
     }
 
     static int RunCli(string[] a)
     {
-        var opt = new Options { Flatten = a.Contains("--flatten"), UpgradeCovers = a.Contains("--upgrade"), DownloadCovers = !a.Contains("--no-covers") };
+        var opt = new Options { Flatten = a.Contains("--flatten"), UpgradeCovers = a.Contains("--upgrade"), DownloadCovers = !a.Contains("--no-covers"), PictureFolders = !a.Contains("--no-picture-folders") };
         switch (a[0])
         {
             case "--preview":
@@ -67,6 +71,7 @@ static class Program
                 var rows = Engine.Scan(a[1], opt, _ => { }, CancellationToken.None);
                 var sb = new StringBuilder(Csv.Line("Apply", "Type", "Folder", "OldName", "NewName", "Cover", "Genre", "Sources", "Note"));
                 foreach (var r in rows) sb.Append(Csv.Line(r.Apply.ToString(), r.Type, r.Folder, r.OldName, r.NewName, r.Cover, r.Genre, r.Sources, r.Note));
+                if (Web.Offline) sb.Append(Csv.Line("", "", "", "", "", "", "", "", Web.OfflineMessage));
                 File.WriteAllText(a[2], sb.ToString(), new UTF8Encoding(true));
                 return 0;
             }
@@ -85,7 +90,7 @@ static class Program
                 var c = Covers.Find(a[1].ToUpperInvariant(), info);
                 if (c == null) { File.WriteAllText(a[2] + ".txt", "no cover found"); return 2; }
                 File.WriteAllBytes(a[2], c.Data);
-                File.WriteAllText(a[2] + ".txt", $"{c.Description}\r\ndate={info.Date} cast={string.Join(";", info.Cast.Select(x => x.Jp + "/" + x.En))} sources={string.Join(",", info.Sources)} {info.SearchNote}", new UTF8Encoding(true));
+                File.WriteAllText(a[2] + ".txt", $"{c.Description}\r\ndate={info.Date} cast={string.Join(";", info.Cast.Select(x => x.Jp + "/" + x.En))} sources={string.Join(",", info.Sources)} {info.SearchNote} {info.AiNote}", new UTF8Encoding(true));
                 return 0;
             }
         }
