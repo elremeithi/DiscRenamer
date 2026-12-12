@@ -66,7 +66,7 @@ static class Program
 
     static int RunCli(string[] a)
     {
-        var opt = new Options { Flatten = a.Contains("--flatten"), UpgradeCovers = a.Contains("--upgrade"), DownloadCovers = !a.Contains("--no-covers"), PictureFolders = !a.Contains("--no-picture-folders") };
+        var opt = new Options { Flatten = a.Contains("--flatten"), UpgradeCovers = a.Contains("--upgrade"), DownloadCovers = !a.Contains("--no-covers"), PictureFolders = !a.Contains("--no-picture-folders"), MarkAgm = !a.Contains("--no-agm") };
         switch (a[0])
         {
             case "--preview":

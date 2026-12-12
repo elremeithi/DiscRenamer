@@ -33,6 +33,7 @@ public class Options
     public bool UpgradeCovers;
     public bool Flatten;
     public bool PictureFolders = true;   // pictures of a release with no video: renamed and moved into a folder of their own
+    public bool MarkAgm = true;          // releases you don't keep: only " AGm" added. Off: they're handled like any other title
 }
 
 public static class Engine
@@ -443,7 +444,7 @@ public static class Engine
             var done = DoneName.Match(v.Name);
             // a label on your AGm list: only marked, never looked up
             var fcode = done.Success ? done.Groups[1].Value : (GetCode(v.Base) ?? GetCode(v.DirName))?.Code;
-            if (FlaggedLabel(fcode)) { MarkFlag(r, fcode, $"{fcode.Split('-')[0]} is on your {FlagMark} list"); continue; }
+            if (opt.MarkAgm && FlaggedLabel(fcode)) { MarkFlag(r, fcode, $"{fcode.Split('-')[0]} is on your {FlagMark} list"); continue; }
             if (done.Success)
             {
                 r.AlreadyNamed = true; r.Code = done.Groups[1].Value; r.NewName = v.Name;
@@ -466,7 +467,7 @@ public static class Engine
             var enHint = EnFromName(v.Base, r.Code);
             // the names in the file name count as one source; the lookup searches until a second source agrees
             var info = Sources.Lookup(r.Code, jpHint, enHint);
-            if (FlaggedInfo(info)) { MarkFlag(r, r.Code, "listed as junior idol"); continue; }
+            if (opt.MarkAgm && FlaggedInfo(info)) { MarkFlag(r, r.Code, "listed as junior idol"); continue; }
             r.Info = info;
             r.JpHint = jpHint; r.EnHint = enHint;
             r.Date = info.Date; r.Genre = info.Genre; r.Sources = string.Join(", ", info.Sources.Distinct());
@@ -511,7 +512,7 @@ public static class Engine
         // other titles that only got one half (e.g. 寺田安裕香 <-> ayuka terada)
         // pictures of a marked release are only marked too, and kept out of the cover / extra / folder handling below
         var flagged = new HashSet<string>(rows.Where(x => x.Flag).Select(x => x.Code), StringComparer.OrdinalIgnoreCase);
-        foreach (var im in images.ToList())
+        if (opt.MarkAgm) foreach (var im in images.ToList())
         {
             var pc = PicCode(im.Name) ?? GetCode(Path.GetFileNameWithoutExtension(im.Name))?.Code;
             if (pc == null || !(FlaggedLabel(pc) || flagged.Contains(pc))) continue;
@@ -637,7 +638,7 @@ public static class Engine
             var first = ordered[0];
             var jpHint = JpFromName(first.Name); var enHint = EnFromName(Path.GetFileNameWithoutExtension(first.Name), code);
             var info = Sources.Lookup(code, jpHint, enHint);
-            if (FlaggedInfo(info))
+            if (opt.MarkAgm && FlaggedInfo(info))
             {
                 foreach (var im in pics)
                 {

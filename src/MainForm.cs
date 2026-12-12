@@ -15,6 +15,7 @@ public class MainForm : Form
     readonly CheckBox chkCovers = new() { Text = "Download missing covers", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
     readonly CheckBox chkUpgrade = new() { Text = "Replace smaller existing covers (old ones kept in _replaced-covers)", AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
     readonly CheckBox chkPicFolders = new() { Text = "Pictures without a video: rename and move into a folder of their own", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
+    readonly CheckBox chkAgm = new() { Text = "Mark releases you don't keep with \"AGm\" (labels in Settings)", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
     readonly RadioButton radKeep = new() { Text = "Keep folders as they are", AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
     readonly RadioButton radMerge = new() { Text = "Merge everything into the top folder and delete empty folders", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
     readonly DataGridView grid = new() { Dock = DockStyle.Fill, AllowUserToAddRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.CellSelect,
@@ -83,7 +84,7 @@ public class MainForm : Form
         row2.Controls.AddRange(new Control[] { chkCovers, chkUpgrade, chkPicFolders });
         var row3 = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = Padding.Empty };
         row3.Controls.Add(new Label { Text = "Folders:", AutoSize = true, Margin = new Padding(3, 8, 6, 3), Font = new Font(Font, FontStyle.Bold) });
-        row3.Controls.AddRange(new Control[] { radKeep, radMerge });
+        row3.Controls.AddRange(new Control[] { radKeep, radMerge, chkAgm });
 
         var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 3, Margin = new Padding(0, 0, 0, S(4)) };
         for (int i = 0; i < 3; i++) toolbar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -219,7 +220,7 @@ public class MainForm : Form
         btnStop.Enabled = on; bar.Visible = on;
     }
 
-    Options Opt() => new() { DownloadCovers = chkCovers.Checked, UpgradeCovers = chkUpgrade.Checked, Flatten = radMerge.Checked, PictureFolders = chkPicFolders.Checked };
+    Options Opt() => new() { DownloadCovers = chkCovers.Checked, UpgradeCovers = chkUpgrade.Checked, Flatten = radMerge.Checked, PictureFolders = chkPicFolders.Checked, MarkAgm = chkAgm.Checked };
 
     async Task ScanAsync()
     {

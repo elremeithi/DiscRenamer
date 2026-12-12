@@ -146,6 +146,7 @@ The snippets are sent to whatever server address you enter. With a local address
 - **Nothing else is done:** nothing is looked up or downloaded for them, no cover, no picture folder. Their pictures are marked the same way, and a disc folder gets the mark on the folder name.
 - **Also marked:** releases a shop lists as junior idol, or that two or more websites describe that way next to the code.
 - **In the table:** these rows are pink. Files already ending in ` AGm` are left alone, and undo removes the mark.
+- **Switching it off:** untick **Mark releases you don't keep with "AGm"** on the main window (on by default), or use `--no-agm` on the command line. Those files are then handled like any other title, exactly as in version 2.6.0.
 
 ## Logs and undo
 
@@ -156,7 +157,7 @@ The snippets are sent to whatever server address you enter. With a local address
 ## Command line (no window)
 
     DiscRenamer.exe --preview "<folder>" "<report.csv>"     scan only, writes what would happen
-    DiscRenamer.exe --apply   "<folder>" "<report.txt>" [--flatten] [--upgrade] [--no-covers] [--no-picture-folders]
+    DiscRenamer.exe --apply   "<folder>" "<report.txt>" [--flatten] [--upgrade] [--no-covers] [--no-picture-folders] [--no-agm]
     DiscRenamer.exe --undo    "<log.csv>" "<report.txt>"
     DiscRenamer.exe --cover   CODE "<out.jpg>"              save the best cover for one code
 
