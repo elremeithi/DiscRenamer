@@ -140,14 +140,6 @@ The snippets are sent to whatever server address you enter. With a local address
   - **DVD ISOs:** the resolution is read straight from the image (NTSC → 480p, PAL → 576p), without mounting it.
   - **Blu-ray ISOs:** these can't be read that way, so their row asks you for the resolution.
 
-## Releases you don't keep (AGm)
-
-- **What happens:** files of the labels listed in **Settings... → Releases you don't keep** (ICDV to start with) only get ` AGm` added at the end of their name, e.g. `ICDV-99999 AGm.mp4`. Search for `AGm` to find and delete them.
-- **Nothing else is done:** nothing is looked up or downloaded for them, no cover, no picture folder. Their pictures are marked the same way, and a disc folder gets the mark on the folder name.
-- **Also marked:** releases a shop lists as junior idol, or that two or more websites describe that way next to the code.
-- **In the table:** these rows are pink. Files already ending in ` AGm` are left alone, and undo removes the mark.
-- **Switching it off:** untick **Mark releases you don't keep with "AGm"** on the main window (on by default), or use `--no-agm` on the command line. Those files are then handled like any other title, exactly as in version 2.6.0.
-
 ## Logs and undo
 
 - Every Apply writes `_renamer-log-<date-time>.csv` in the folder you scanned.
@@ -157,7 +149,7 @@ The snippets are sent to whatever server address you enter. With a local address
 ## Command line (no window)
 
     DiscRenamer.exe --preview "<folder>" "<report.csv>"     scan only, writes what would happen
-    DiscRenamer.exe --apply   "<folder>" "<report.txt>" [--flatten] [--upgrade] [--no-covers] [--no-picture-folders] [--no-agm]
+    DiscRenamer.exe --apply   "<folder>" "<report.txt>" [--flatten] [--upgrade] [--no-covers] [--no-picture-folders]
     DiscRenamer.exe --undo    "<log.csv>" "<report.txt>"
     DiscRenamer.exe --cover   CODE "<out.jpg>"              save the best cover for one code
 

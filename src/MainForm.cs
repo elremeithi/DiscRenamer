@@ -15,7 +15,6 @@ public class MainForm : Form
     readonly CheckBox chkCovers = new() { Text = "Download missing covers", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
     readonly CheckBox chkUpgrade = new() { Text = "Replace smaller existing covers (old ones kept in _replaced-covers)", AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
     readonly CheckBox chkPicFolders = new() { Text = "Pictures without a video: rename and move into a folder of their own", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
-    readonly CheckBox chkAgm = new() { Text = "Mark releases you don't keep with \"AGm\" (labels in Settings)", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
     readonly RadioButton radKeep = new() { Text = "Keep folders as they are", AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
     readonly RadioButton radMerge = new() { Text = "Merge everything into the top folder and delete empty folders", Checked = true, AutoSize = true, Margin = new Padding(3, 6, 6, 3) };
     readonly DataGridView grid = new() { Dock = DockStyle.Fill, AllowUserToAddRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.CellSelect,
@@ -84,7 +83,7 @@ public class MainForm : Form
         row2.Controls.AddRange(new Control[] { chkCovers, chkUpgrade, chkPicFolders });
         var row3 = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = Padding.Empty };
         row3.Controls.Add(new Label { Text = "Folders:", AutoSize = true, Margin = new Padding(3, 8, 6, 3), Font = new Font(Font, FontStyle.Bold) });
-        row3.Controls.AddRange(new Control[] { radKeep, radMerge, chkAgm });
+        row3.Controls.AddRange(new Control[] { radKeep, radMerge });
 
         var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 3, Margin = new Padding(0, 0, 0, S(4)) };
         for (int i = 0; i < 3; i++) toolbar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -220,7 +219,7 @@ public class MainForm : Form
         btnStop.Enabled = on; bar.Visible = on;
     }
 
-    Options Opt() => new() { DownloadCovers = chkCovers.Checked, UpgradeCovers = chkUpgrade.Checked, Flatten = radMerge.Checked, PictureFolders = chkPicFolders.Checked, MarkAgm = chkAgm.Checked };
+    Options Opt() => new() { DownloadCovers = chkCovers.Checked, UpgradeCovers = chkUpgrade.Checked, Flatten = radMerge.Checked, PictureFolders = chkPicFolders.Checked };
 
     async Task ScanAsync()
     {
@@ -254,9 +253,8 @@ public class MainForm : Form
             int i = grid.Rows.Add(r.Apply, r.IsDisc ? "disc" : r.Type, r.Folder, r.OldName, r.Code, r.Date, r.English, r.Japanese, r.Res, r.Suffix, r.NewName, r.Cover, r.Genre, r.Sources, r.Note);
             var gr = grid.Rows[i]; gr.Tag = r;
             if (r.NoCode || (r.AlreadyNamed && !r.Apply)) gr.DefaultCellStyle.ForeColor = Color.Gray;
-            else if (r.Flag) gr.DefaultCellStyle.BackColor = Color.MistyRose;   // marked AGm, for you to delete
             else if (r.Unsure || (!r.Apply && !r.AlreadyNamed)) gr.DefaultCellStyle.BackColor = Color.LightYellow;
-            if (r.AlreadyNamed || r.Type == "reorder" || r.Flag) foreach (var n in new[] { "Code", "Date", "English", "Japanese", "Res", "Suffix" }) gr.Cells[n].ReadOnly = true;
+            if (r.AlreadyNamed || r.Type == "reorder") foreach (var n in new[] { "Code", "Date", "English", "Japanese", "Res", "Suffix" }) gr.Cells[n].ReadOnly = true;
         }
         busyEdit = false;
         grid.InvalidateCell(0, -1);
@@ -393,10 +391,6 @@ public class MainForm : Form
         var t1 = Box(Sources.DmmApiId); g.Controls.Add(Lbl("API ID")); g.Controls.Add(t1);
         var t2 = Box(Sources.DmmAffiliateId); g.Controls.Add(Lbl("Affiliate ID")); g.Controls.Add(t2);
 
-        var fp = Lbl("Releases you don't keep", true); fp.Margin = new Padding(3, S(14), 3, 3); Full(fp);
-        Full(Lbl($"Files of these labels only get \" {Engine.FlagMark}\" added to their name, so you can find and delete them. Nothing is looked up or downloaded for them. Releases listed as junior idol are marked too.", c: Color.DimGray));
-        var tF = Box(string.Join(", ", Engine.FlagLabels.OrderBy(x => x))); g.Controls.Add(Lbl("Labels (e.g. ICDV)")); g.Controls.Add(tF);
-
         var sp = Lbl("Web search (last resort)", true); sp.Margin = new Padding(3, S(14), 3, 3); Full(sp);
         Full(Lbl("Tried in this order. Anything found this way is left unticked for you to check.", c: Color.DimGray));
         var cY = new CheckBox { Text = "Yahoo! JAPAN", Checked = Sources.UseYahoo, AutoSize = true }; Full(cY);
@@ -476,7 +470,6 @@ public class MainForm : Form
         if (f.ShowDialog(this) != DialogResult.OK) return;
         if (cS.Checked && !tS.Text.Contains("%s")) { MessageBox.Show(this, "The SearXNG address needs %s where the search words go."); return; }
         Sources.DmmApiId = t1.Text.Trim(); Sources.DmmAffiliateId = t2.Text.Trim();
-        Engine.FlagLabels = new HashSet<string>(tF.Text.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim().ToUpperInvariant()), StringComparer.OrdinalIgnoreCase);
         Sources.UseYahoo = cY.Checked; Sources.UseSearx = cS.Checked; Sources.UseBing = cB.Checked; Sources.SearxUrl = tS.Text.Trim();
         Ai.Mode = mode.SelectedIndex switch { 0 => "off", 1 => "ratelimited", 3 => "always", _ => "unsure" }; Ai.Unreachable = false; Ai.Style = style.SelectedIndex == 1 ? "openai" : "ollama"; Ai.Url = tU.Text.Trim(); Ai.Model = tM.Text.Trim(); Ai.Key = tK.Text;
         try { Program.SaveSettings(); Say("Settings saved."); } catch (Exception e) { Say("Could not save settings: " + e.Message); }

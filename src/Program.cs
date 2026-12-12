@@ -26,8 +26,6 @@ static class Program
             if (d.RootElement.TryGetProperty("AiModel", out var am) && !string.IsNullOrWhiteSpace(am.GetString()))
                 Ai.Model = am.GetString() == "qwen2.5:7b" ? Ai.DefaultModel : am.GetString();   // the earlier default moves up to the newer model
             if (d.RootElement.TryGetProperty("AiKey", out var ak)) Ai.Key = ak.GetString() ?? "";
-            if (d.RootElement.TryGetProperty("FlagLabels", out var fl) && fl.ValueKind == JsonValueKind.Array)
-                Engine.FlagLabels = new HashSet<string>(fl.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != ""), StringComparer.OrdinalIgnoreCase);
         }
         catch { }
     }
@@ -36,8 +34,7 @@ static class Program
         File.WriteAllText(SettingsFile, JsonSerializer.Serialize(new
         {
             Sources.DmmApiId, Sources.DmmAffiliateId, Sources.UseYahoo, Sources.UseSearx, Sources.SearxUrl, Sources.UseBing,
-            AiMode = Ai.Mode, AiStyle = Ai.Style, AiUrl = Ai.Url, AiModel = Ai.Model, AiKey = Ai.Key,
-            FlagLabels = Engine.FlagLabels.OrderBy(x => x).ToArray()
+            AiMode = Ai.Mode, AiStyle = Ai.Style, AiUrl = Ai.Url, AiModel = Ai.Model, AiKey = Ai.Key
         }, new JsonSerializerOptions { WriteIndented = true }));
 
     /// Command line (no window):
@@ -66,7 +63,7 @@ static class Program
 
     static int RunCli(string[] a)
     {
-        var opt = new Options { Flatten = a.Contains("--flatten"), UpgradeCovers = a.Contains("--upgrade"), DownloadCovers = !a.Contains("--no-covers"), PictureFolders = !a.Contains("--no-picture-folders"), MarkAgm = !a.Contains("--no-agm") };
+        var opt = new Options { Flatten = a.Contains("--flatten"), UpgradeCovers = a.Contains("--upgrade"), DownloadCovers = !a.Contains("--no-covers"), PictureFolders = !a.Contains("--no-picture-folders") };
         switch (a[0])
         {
             case "--preview":
