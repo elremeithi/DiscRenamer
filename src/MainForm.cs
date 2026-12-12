@@ -50,7 +50,7 @@ public class MainForm : Form
 
     public MainForm(string folder)
     {
-        Text = "DiscRenamer";
+        Text = "DiscRenamer " + typeof(MainForm).Assembly.GetName().Version.ToString(3);   // from <Version> in the .csproj
         Icon = AppIcon;
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
