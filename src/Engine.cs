@@ -478,13 +478,17 @@ public static class Engine
         MarkDuplicates(root, rows, opt);
 
         // cover images that belong to a video
-        foreach (var im in images)
+        // the DVD cover is the main picture: full jacket or front cover first, never a screenshot sheet
+        // (only pictures named after a release are looked at, so big screenshot folders cost nothing)
+        int CoverOrder(FileInfo im) => GetCode(Path.GetFileNameWithoutExtension(im.Name)) is { Guess: false } ? (int)Covers.KindOf(im.FullName) : 9;
+        foreach (var im in images.OrderBy(CoverOrder).ThenBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
         {
             if (DoneName.IsMatch(im.Name)) continue;
             var rel = Rel(im);
-            if (Regex.IsMatch(im.Name, @"\.s\.|screenshot|^\d+\.|-\d{2}\.|-pl\.|capture", RegexOptions.IgnoreCase) || rel.Contains("screenshots", StringComparison.OrdinalIgnoreCase)) continue;
+            if (Regex.IsMatch(im.Name, @"\.s\.|screenshot|^\d+\.|-\d{2}\.|capture", RegexOptions.IgnoreCase) || rel.Contains("screenshots", StringComparison.OrdinalIgnoreCase)) continue;
             var c = GetCode(Path.GetFileNameWithoutExtension(im.Name));
             if (c == null || c.Value.Guess) continue;
+            if (Covers.KindOf(im.FullName) == Covers.Kind.Screenshots) continue;   // goes with the extra pictures instead
             var vids = rows.Where(x => x.Type == "video" && x.Code == c.Value.Code && !x.AlreadyNamed).ToList();
             var main = vids.Where(x => x.Suffix == "" && x.Dup == "").OrderBy(x => x.Folder == rel ? 0 : 1).Concat(vids).FirstOrDefault();
             if (main == null || main.CoverRow != null) continue;   // photo sets, extra images: left alone
@@ -500,9 +504,11 @@ public static class Engine
         var taken = new HashSet<string>(rows.Where(x => x.Type == "cover").Select(x => x.FullPath), StringComparer.OrdinalIgnoreCase);
         foreach (var v in rows.Where(x => x.Type == "video" && x.ExistingCover != null)) taken.Add(v.ExistingCover);
         var extras = new Dictionary<Row, List<FileInfo>>();
-        foreach (var im in images.OrderBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
+        // numbered in this order: back cover, other pictures, then screenshot sheets
+        foreach (var im in images.Where(x => !taken.Contains(x.FullName) && !DoneName.IsMatch(x.Name))
+                     .OrderBy(x => GetCode(Path.GetFileNameWithoutExtension(x.Name)) != null ? (int)Covers.KindOf(x.FullName) : (int)Covers.Kind.Screenshots)
+                     .ThenBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
         {
-            if (taken.Contains(im.FullName) || DoneName.IsMatch(im.Name)) continue;
             var bn = Path.GetFileNameWithoutExtension(im.Name);
             var code = GetCode(bn)?.Code;
             if (code == null && im.Directory.Name.Equals("screenshots", StringComparison.OrdinalIgnoreCase) && im.Directory.Parent != null)
@@ -559,7 +565,8 @@ public static class Engine
             ct.ThrowIfCancellationRequested();
             progress("Looking up pictures of " + code);
             long Area(FileInfo f) { var s = Covers.MeasureFile(f.FullName); return s == null ? 0 : (long)s.Value.Width * s.Value.Height; }
-            var ordered = pics.OrderByDescending(Area).ThenBy(f => f.Length > 0 ? -f.Length : 0).ToList();
+            // the DVD cover first (full jacket or front), then the back, other pictures, screenshot sheets; biggest first within each
+            var ordered = pics.OrderBy(f => (int)Covers.KindOf(f.FullName)).ThenByDescending(Area).ToList();
             var first = ordered[0];
             var jpHint = JpFromName(first.Name); var enHint = EnFromName(Path.GetFileNameWithoutExtension(first.Name), code);
             var info = Sources.Lookup(code, jpHint, enHint);

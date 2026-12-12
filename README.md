@@ -29,9 +29,15 @@ Double-click `app\DiscRenamer.exe`. You need the .NET 8 Desktop Runtime, which i
 
 Files that are already renamed but have no cover get a cover search too.
 
+**Which picture is the cover:** the DVD cover is always the main picture, for a video and for pictures without a video. The rest are numbered after it.
+- **Order:** full jacket (back + front side by side) or front cover first, then the back cover, then other pictures, then screenshot sheets / trickplay contact sheets. Within each kind, the biggest comes first.
+- **From the name:** words like `screenshots`, `thumbs`, `caps`, `back`, `front`, `cover`, `jacket`, DMM's `…pl` (full jacket) / `…ps` (front), and a `b` or `f` right after the code (`ENFD-5393b`).
+- **From the picture:** a contact sheet is a grid of frames split by plain lines across the whole width and height, so it's never taken as the cover, even when it's the biggest picture. Otherwise a wide picture is a jacket and a tall one a front cover.
+- **Downloaded covers:** when a shop has the front and back as two files, they're joined into one jacket, back on the left and front on the right, like the ready-made jackets.
+
 **Pictures without a video:** covers or screenshots whose release code has no video in the folder (e.g. `ENFD-5393.jpg`, `ENFD-5393s.jpg`) are looked up like any title.
 - **Where they go:** at Apply they move into a new folder named like the release, `20120720 ENFD-5393 - aya takigawa 滝川綾\`. The folder is created next to the pictures, or in the top folder when merging.
-- **Their names:** the biggest picture is named like the folder; the others get `_1`, `_2` … (there's no resolution in these names, since there's no video).
+- **Their names:** the DVD cover is named like the folder; the others get `_1`, `_2` … in the order below (there's no resolution in these names, since there's no video).
 - **Later merges:** these folders are kept whole, like DVD folders. Undo moves the pictures back and removes the folder.
 
 ## Where it looks, in order
